@@ -30,8 +30,10 @@ services:
       ANTHROPIC_PROVIDER_URL: ${ANTHROPIC_PROVIDER_URL:-https://api.anthropic.com}
       CODEX_PROVIDER_URL: ${CODEX_PROVIDER_URL:-https://chatgpt.com/backend-api/codex}
 
-      # Use PasteGuard's own internal Presidio (runs on :5002 inside the container via supervisord)
-      PRESIDIO_ANALYZER_URL: ${PRESIDIO_ANALYZER_URL:-http://localhost:5002}
+      # Internal Presidio (bundled in PasteGuard container via supervisord on :5002).
+      # Hardcoded — do not use ${PRESIDIO_ANALYZER_URL} interpolation here, as stale
+      # .env overrides from previous external-Presidio setups would break this.
+      PRESIDIO_ANALYZER_URL: "http://localhost:5002"
 
       # Languages must match the spaCy models baked into the PasteGuard eu image
       PASTEGUARD_LANGUAGES: ${PASTEGUARD_LANGUAGES:-en,de}
