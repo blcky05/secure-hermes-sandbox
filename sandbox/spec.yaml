@@ -1,6 +1,6 @@
 schemaVersion: '1'
 kind: mixin
-name: hermes-secure
+name: hermes-secure2
 displayName: Hermes (Secure Sandbox)
 description: >-
   Mixin on top of the built-in `shell` agent. Installs Hermes and points
@@ -11,10 +11,15 @@ description: >-
 
 network:
   allowedDomains:
-    - 'host.docker.internal:5050'
+    - 'host.docker.internal:5050' # firecrawl proxy
     - 'localhost:5050'
-    - 'host.docker.internal:3100'
+    - 'host.docker.internal:3100' # pasteguard proxy
     - 'localhost:3100'
+    - 'host.docker.internal:8765' # debugging
+    - 'localhost:8765'
+    - 'host.docker.internal:9077' # hindsight
+    - 'localhost:9077'
+    - 'hermes-agent.nousresearch.com:443'
     - 'portal.nousresearch.com:443'
     - 'inference-api.nousresearch.com:443'
     - 'raw.githubusercontent.com:443'
@@ -28,16 +33,31 @@ network:
     - 'files.pythonhosted.org:443'
     - 'deb.debian.org:80'
     - 'security.debian.org:80'
+    - 'openrouter.ai:443'
   serviceDomains:
-    host.docker.internal: llm-proxy
+    host.docker.internal: proxydocker
+    openrouter.ai: openrouter-hermes
+    localhost: proxyendpoint
   serviceAuth:
-    llm-proxy:
+    proxydocker:
+      headerName: Authorization # Overwrite this header
+      valueFormat: "Bearer %s"
+    openrouterHermes:
+      headerName: Authorization # Overwrite this header
+      valueFormat: "Bearer %s"
+    proxyendpoint:
       headerName: Authorization # Overwrite this header
       valueFormat: "Bearer %s"
 
 credentials:
   sources:
-    llm-proxy:
+    proxydocker:
+      file:
+        path: "/home/chris/Repositories/secure-hermes-sandbox/sandbox/openrouter.key"
+    openrouterHermes:
+      file:
+        path: "/home/chris/Repositories/secure-hermes-sandbox/sandbox/openrouter.key"
+    proxyendpoint:
       file:
         path: "/home/chris/Repositories/secure-hermes-sandbox/sandbox/openrouter.key"
       # env:
@@ -47,31 +67,51 @@ environment:
   variables:
     FIRECRAWL_API_URL: 'http://host.docker.internal:5050'
     TIRITH_BASH_MODE: 'enter'
+    TIRITH_ALLOW_UNSIGNED: 1
     OPENROUTER_BASE_URL: 'http://host.docker.internal:3100/openai/v1'
-  proxyManaged:
-    - OPENROUTER_API_KEY # Set the in-VM env var to "proxy-managed"
+    OPENROUTER_DIRECT_BASE_URL: 'https://openrouter.ai/api/v1'
+    OPENROUTER_PROXY_BASE_URL: 'http://host.docker.internal:3100/openai/v1'
+    HINDSIGHT_API_URL: 'http://host.docker.internal:9077'
+    API_SERVER_ENABLED: 'true'
+    API_SERVER_HOST: '0.0.0.0'
+    API_SERVER_PORT: '8642'
+    API_SERVER_KEY: 'd5aa011d8aafdfa945c93a583c9eaf4076c4a27058b2a0c4a1cd3e7e532491e4' # openssl rand -hex 32
+  # proxyManaged:
+  #   - OPENROUTER_API_KEY # Set the in-VM env var to "proxy-managed"
 
 commands:
   install:
-    - command: 'curl -fsSL https://raw.githubusercontent.com/NousResearch/hermes-agent/main/scripts/install.sh | bash'
-      user: '1000'
-      description: Install NousResearch Hermes Agent
     - command: |
-        mkdir -p /home/agent/.hermes
-        cat > /home/agent/.hermes/config.yaml <<'YAML'
-        terminal:
-          backend: local
-        agent:
-          disabled_toolsets:
-            - browser
-        web:
-          backend: firecrawl
-        YAML
-      user: '1000'
-      description: >-
-        Write Hermes config: pin terminal to local (the microVM is the sandbox),
-        disable the browser toolset (no in-VM Chromium; would bypass the proxy),
-        and pin web search to Firecrawl so all web traffic goes via FIRECRAWL_API_URL.
-    - command: 'curl -fsSL https://raw.githubusercontent.com/sheeki03/tirith/main/scripts/install.sh | bash && eval "$(tirith init)"'
-      user: '1000'
-      description: Install NousResearch Hermes Agent
+        mkdir -p /home/agent/.setup
+        if [ ! -f /home/agent/.setup/hermes_installed ]; then
+          curl -fsSL https://raw.githubusercontent.com/NousResearch/hermes-agent/main/scripts/install.sh | bash -s -- --skip-setup  --hermes-home /tmp/hermes-throwaway
+          touch /home/agent/.setup/hermes_installed
+        else
+          echo "Hermes already installed — skipping"
+        fi
+      user: "1000"
+      description: Install NousResearch Hermes Agent once
+
+    - command: |
+        mkdir -p /home/agent/.setup
+        if [ ! -f /home/agent/.setup/tirith_installed ]; then
+          curl -fsSL https://raw.githubusercontent.com/sheeki03/tirith/main/scripts/install.sh | bash
+          /tmp/tirith-install.sh
+          eval "$(~/.local/bin/tirith init)"
+          touch /home/agent/.setup/tirith_installed
+        else
+          echo "Tirith already installed — skipping"
+        fi
+      user: "1000"
+      description: Install Tirith once
+
+    # - command: |
+    #     mkdir -p /home/agent/.setup
+    #     if [ ! -f /home/agent/.setup/hermes_updated ]; then
+    #       hermes update
+    #       touch /home/agent/.setup/hermes_updated
+    #     else
+    #       echo "Hermes already updated — skipping"
+    #     fi
+    #   user: "1000"
+    #   description: Update Hermes once

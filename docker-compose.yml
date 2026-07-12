@@ -14,11 +14,18 @@ services:
     networks:
       - secure-search-net
     depends_on:
-      - pasteguard
+      pasteguard:
+        condition: service_healthy
     environment:
       HINDSIGHT_API_LLM_PROVIDER: openai
       HINDSIGHT_API_LLM_MODEL: qwen/qwen3.5-9b
       HINDSIGHT_API_LLM_BASE_URL: http://pasteguard:3000/openai/v1
+      HINDSIGHT_API_PORT: 9077
+    env_file:
+      - ./hindsight/.env
+    ports:
+      - "9077:9077" # API
+      - "8000:8000" # dashboard
   pasteguard:
     image: ghcr.io/sgasser/pasteguard:eu
     container_name: secure-hermes-pasteguard
@@ -38,9 +45,18 @@ services:
 
       # Optional dashboard password (left unset by default)
       DASHBOARD_PASSWORD: ${DASHBOARD_PASSWORD:-}
+
+      # Number of presidio workers
+      WORKERS: 4
+    user: root  
+    # 1. Run the patch script, then launch the command
+    entrypoint: ["/bin/sh", "/usr/local/bin/patch_config.sh"]
+    # 2. This command is passed to "$@" in the script above
+    command: ["/usr/bin/supervisord", "-c", "/etc/supervisor/conf.d/pasteguard.conf"]
     volumes:
+      - ./pasteguard/patch_config.sh:/usr/local/bin/patch_config.sh
       - ./pasteguard/config.yaml:/pasteguard/config.yaml:ro
-      - ./pasteguard/data:/data  # for sqlite DB and logs (matches logging.database path)
+      - ./pasteguard/data:/pasteguard/data  # for sqlite DB and logs (matches logging.database path)
     ports:
       - "3100:3000"   # PasteGuard proxy
       - "5001:5002"   # Presidio analyzer (internal, exposed for host access and sanitizer-proxy)
@@ -123,7 +139,7 @@ services:
       MAX_CONCURRENT_JOBS: "5"
       BROWSER_POOL_SIZE: "5"
       LOGGING_LEVEL: ${LOGGING_LEVEL:-info}
-      SEARXNG_ENDPOINT: ${SEARXNG_ENDPOINT:-}
+      SEARXNG_ENDPOINT: ${SEARXNG_ENDPOINT:-https://searxng.website/}
       SEARXNG_ENGINES: ${SEARXNG_ENGINES:-}
       SEARXNG_CATEGORIES: ${SEARXNG_CATEGORIES:-}
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
@@ -176,6 +192,16 @@ services:
       retries: 20
       start_period: 10s
     logging: *default-logging
+
+  # openai-debugger:
+  #   build:
+  #     context: ./openai-debugger
+  #     dockerfile: Dockerfile
+  #   container_name: openai-debugger
+  #   ports:
+  #     - "8765:8080"
+  #   networks: [secure-search-net]
+  #   logging: *default-logging
 
 networks:
   secure-search-net:

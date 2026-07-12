@@ -10,7 +10,7 @@ mode: mask
 server:
   port: 3000
   host: "0.0.0.0"
-  # request_timeout: 600  # Seconds (0 = no timeout, default: 600)
+  request_timeout: 1200  # Seconds (0 = no timeout, default: 600)
 
 # Providers - API endpoints
 # Can be cloud (OpenAI, Anthropic, Azure) or self-hosted (vLLM, LiteLLM proxy, etc.).
@@ -87,8 +87,8 @@ pii_detection:
     - PHONE_NUMBER
     - CREDIT_CARD
     - IBAN_CODE
-    - IP_ADDRESS
-    - LOCATION
+    # - IP_ADDRESS
+    # - LOCATION
     # - US_SSN
     # - US_PASSPORT
     # - CRYPTO
@@ -101,10 +101,10 @@ pii_detection:
   #   - user:      User messages (primary source of PII)
   #   - tool:      Tool/function call results (may contain user data)
   #   - function:  Legacy function results (OpenAI)
-  # scan_roles:
-  #   - user
-  #   - tool
-  #   - function
+  scan_roles:
+    - user
+    - tool
+    - function
 
 # Secrets Detection settings (Secrets Shield)
 # Detects private keys, API keys, tokens and other secret credentials in requests
@@ -164,10 +164,10 @@ secrets_detection:
   #   - user:      User messages (primary source of secrets)
   #   - tool:      Tool/function call results (may contain secrets)
   #   - function:  Legacy function results (OpenAI)
-  # scan_roles:
-  #   - user
-  #   - tool
-  #   - function
+  scan_roles:
+    - user
+    - tool
+    - function
 
 # Logging settings
 logging:

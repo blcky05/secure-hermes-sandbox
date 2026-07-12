@@ -1,5 +1,9 @@
 #!/usr/bin/env zsh
 # One-click setup: backend stack + Hermes sandbox.
+#
+# Behavior change: Docker image/container preparation (docker compose up)
+# runs only if the user explicitly agrees (interactive prompt) or if
+# --start-backend / START_BACKEND=1 is provided.
 
 emulate -L sh 2>/dev/null || true
 set -euo pipefail
@@ -30,11 +34,46 @@ expand_path() {
   local raw="$1"
   case "$raw" in
     "~") raw="$HOME" ;;
-    "~/"*) raw="$HOME/${raw#\~/}" ;;  # \~ to defeat zsh tilde expansion inside ${#…}
+    "~/"*) raw="$HOME/${raw#\~/}" ;;
   esac
   [[ "$raw" = /* ]] || raw="$SCRIPT_DIR/$raw"
   print -r -- "${raw:A}"
 }
+
+# Ask yes/no helper. Returns 0 for yes, 1 for no.
+ask_yes_no() {
+  local prompt="$1" default="$2" ans
+  # default: "y" or "n"
+  if [ -n "${START_BACKEND_OVERRIDE:-}" ]; then
+    [ "${START_BACKEND_OVERRIDE}" = "1" ] && return 0 || return 1
+  fi
+  if [ -t 0 ]; then
+    while true; do
+      printf "%s [%s/%s] " "$prompt" "${default}" "$( [ "$default" = "y" ] && echo "n" || echo "y" )"
+      IFS= read -r ans || ans=""
+      ans="${ans:-$default}"
+      case "$ans" in
+        y|Y|yes|YES|Yes) return 0 ;;
+        n|N|no|NO|No)    return 1 ;;
+        *) printf "Please answer y or n.\n" ;;
+      esac
+    done
+  else
+    # Non-interactive: follow default (default param is "n" or "y")
+    [ "$default" = "y" ] && return 0 || return 1
+  fi
+}
+
+# Parse CLI flags (only --start-backend supported)
+START_BACKEND_OVERRIDE=""
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --start-backend) START_BACKEND_OVERRIDE="1"; shift ;;
+    --no-backend) START_BACKEND_OVERRIDE="0"; shift ;;
+    --help|-h) printf "Usage: %s [--start-backend|--no-backend]\n" "$0"; exit 0 ;;
+    *) break ;;
+  esac
+done
 
 choose_workspace() {
   local default_workspace="$HOME/secure-hermes-workspace"
@@ -72,6 +111,42 @@ choose_workspace() {
   done
 }
 
+choose_persist() {
+  local default_persist="$HOME/secure-hermes-persist"
+  local input candidate parent
+
+  if [ -n "${HERMES_PERSIST:-}" ]; then
+    candidate="$(expand_path "$HERMES_PERSIST")"
+    info "Using HERMES_PERSIST=$candidate"
+    PERSIST="$candidate"
+    return 0
+  fi
+
+  while true; do
+    if [ -t 0 ]; then
+      printf "Persistent state directory [%s]: " "$default_persist"
+      IFS= read -r input
+    else
+      input=""
+    fi
+
+    [ -n "$input" ] || input="$default_persist"
+    candidate="$(expand_path "$input")"
+    parent="$(dirname "$candidate")"
+
+    if [ ! -d "$parent" ]; then
+      err "Parent directory '$parent' does not exist."
+    elif [ ! -w "$parent" ]; then
+      err "Parent directory '$parent' is not writable."
+    else
+      PERSIST="$candidate"
+      return 0
+    fi
+
+    [ -t 0 ] || exit 1
+  done
+}
+
 seed_workspace() {
   local src="$SCRIPT_DIR/workspace-template"
   [ -d "$src" ] || return 0
@@ -92,6 +167,26 @@ seed_workspace() {
   fi
 }
 
+seed_persist() {
+  local src="$SCRIPT_DIR/persistence-template"
+  [ -d "$src" ] || return 0
+
+  local seeded=0 f rel dest
+  while IFS= read -r f; do
+    rel="${f#$src/}"
+    dest="$PERSIST/$rel"
+    if [ ! -e "$dest" ]; then
+      mkdir -p "$(dirname "$dest")"
+      cp "$f" "$dest"
+      seeded=$((seeded + 1))
+    fi
+  done < <(find "$src" -type f)
+
+  if [ "$seeded" -gt 0 ]; then
+    info "Seeded $seeded template file(s) into $PERSIST (existing files left untouched)"
+  fi
+}
+
 existing_sandbox_workspace() {
   local sandbox_name="$1"
   sbx ls 2>/dev/null | awk -v name="$sandbox_name" '
@@ -103,35 +198,27 @@ existing_sandbox_workspace() {
   '
 }
 
-hdr "Preflight"
+hdr "Preflight (host tools checked later if backend requested)"
 
-require_cmd docker \
-  "Docker is not installed. Install Docker Desktop from https://docs.docker.com/desktop/"
-
-if ! docker info >/dev/null 2>&1; then
-  abort "Docker daemon is not reachable. Start Docker Desktop and re-run."
-fi
-ok "Docker daemon reachable"
-
-if docker compose version >/dev/null 2>&1; then
-  DC=(docker compose)
-elif command -v docker-compose >/dev/null 2>&1; then
-  DC=(docker-compose)
-else
-  abort "Neither 'docker compose' nor 'docker-compose' is available."
-fi
-ok "Docker Compose available: ${DC[*]}"
-
+# Basic required tool for sandbox CLI (sbx) is still needed now.
 require_cmd sbx \
   "The 'sbx' CLI is not installed. Install it with: brew install docker/tap/sbx (then run: sbx login)"
 ok "sbx CLI available: $(sbx --version 2>/dev/null | head -n1 || echo unknown)"
 
-hdr "Workspace bootstrap"
+hdr "Workspace & Persistence bootstrap"
 
 choose_workspace
 mkdir -p "$WORKSPACE"
 seed_workspace
 ok "$WORKSPACE ready (mounted into the sandbox at launch)"
+
+choose_persist
+mkdir -p "$PERSIST"
+seed_persist
+ok "$PERSIST ready (mounted into the sandbox at /persist)"
+
+ln -snf "/persist" "$WORKSPACE/.persist"
+ok "Symlinked /persist to $WORKSPACE/.persist"
 
 if [ ! -f .env ]; then
   cp .env.example .env
@@ -141,77 +228,104 @@ else
   ok ".env already present (left untouched)"
 fi
 
-hdr "Backend services (Presidio + Firecrawl + sanitizer)"
-
-info "Refreshing corporate CA certificates for Docker build..."
-if bash "$SCRIPT_DIR/refresh-corp-ca.sh"; then
-  ok "Corporate CA bundle written to presidio/corp-ca.crt"
+# Decide whether to start backend services now.
+# Priority: START_BACKEND_OVERRIDE (from CLI) -> START_BACKEND env var -> interactive prompt -> default no
+if [ -n "${START_BACKEND_OVERRIDE:-}" ]; then
+  START_BACKEND="${START_BACKEND_OVERRIDE}"
+elif [ -n "${START_BACKEND:-}" ]; then
+  START_BACKEND="${START_BACKEND}"
 else
-  warn "refresh-corp-ca.sh failed — proceeding without updated CA bundle."
-  warn "If the presidio-analyzer build fails, run ./refresh-corp-ca.sh manually."
+  START_BACKEND=""
 fi
 
-"${DC[@]}" up --build -d
-
-poll_url() {
-  local url="$1" max_attempts="$2" label="$3"
-  local attempt=1
-  while [ "$attempt" -le "$max_attempts" ]; do
-    if curl -fsS -o /dev/null --max-time 3 "$url"; then
-      ok "$label is healthy ($url)"
-      return 0
-    fi
-    printf "  %swaiting for %s (%d/%d)%s\r" "$DIM" "$label" "$attempt" "$max_attempts" "$RST"
-    sleep 2
-    attempt=$((attempt + 1))
-  done
-  printf "\n"
-  return 1
-}
-
-info "Waiting for the sanitizer proxy to become healthy..."
-if ! poll_url "http://localhost:5050/health" 60 "sanitizer-proxy"; then
-  err "sanitizer-proxy never became healthy. Last 50 log lines:"
-  "${DC[@]}" logs --tail 50 sanitizer-proxy || true
-  exit 1
+if [ -n "$START_BACKEND" ]; then
+  START_BACKEND_OVERRIDE="$START_BACKEND"
 fi
 
-info "Waiting for Firecrawl (best-effort; first boot takes ~30-60s)..."
-# Firecrawl has no /health route; the root `/` returns 200 once the API is ready.
-if ! poll_url "http://localhost:3002/" 60 "firecrawl"; then
-  warn "Firecrawl health check did not pass within 120s."
-  warn "The sandbox will still launch; searches may fail until Firecrawl is up."
-  warn "Tail logs with: ${DC[*]} logs -f firecrawl"
+if [ -z "${START_BACKEND_OVERRIDE:-}" ]; then
+  if ask_yes_no "Start backend services now (Presidio + Firecrawl + sanitizer)?" "n"; then
+    START_BACKEND_OVERRIDE="1"
+  else
+    START_BACKEND_OVERRIDE="0"
+  fi
+fi
+
+if [ "${START_BACKEND_OVERRIDE}" = "1" ]; then
+  hdr "Backend services (Presidio + Firecrawl + sanitizer) - starting"
+
+  info "Refreshing corporate CA certificates for Docker build..."
+  if bash "$SCRIPT_DIR/refresh-corp-ca.sh"; then
+    ok "Corporate CA bundle written to presidio/corp-ca.crt"
+  else
+    warn "refresh-corp-ca.sh failed — proceeding without updated CA bundle."
+    warn "If the presidio-analyzer build fails, run ./refresh-corp-ca.sh manually."
+  fi
+
+  # Docker checks only when backend requested
+  require_cmd docker \
+    "Docker is not installed. Install Docker Desktop from https://docs.docker.com/desktop/"
+
+  if ! docker info >/dev/null 2>&1; then
+    abort "Docker daemon is not reachable. Start Docker Desktop and re-run."
+  fi
+  ok "Docker daemon reachable"
+
+  if docker compose version >/dev/null 2>&1; then
+    DC=(docker compose)
+  elif command -v docker-compose >/dev/null 2>&1; then
+    DC=(docker-compose)
+  else
+    abort "Neither 'docker compose' nor 'docker-compose' is available."
+  fi
+  ok "Docker Compose available: ${DC[*]}"
+
+  "${DC[@]}" up --build -d
+
+  poll_url() {
+    local url="$1" max_attempts="$2" label="$3"
+    local attempt=1
+    while [ "$attempt" -le "$max_attempts" ]; do
+      if curl -fsS -o /dev/null --max-time 3 "$url"; then
+        ok "$label is healthy ($url)"
+        return 0
+      fi
+      printf "  %swaiting for %s (%d/%d)%s\r" "$DIM" "$label" "$attempt" "$max_attempts" "$RST"
+      sleep 2
+      attempt=$((attempt + 1))
+    done
+    printf "\n"
+    return 1
+  }
+
+  info "Waiting for the sanitizer proxy to become healthy..."
+  if ! poll_url "http://localhost:5050/health" 60 "sanitizer-proxy"; then
+    err "sanitizer-proxy never became healthy. Last 50 log lines:"
+    "${DC[@]}" logs --tail 50 sanitizer-proxy || true
+    exit 1
+  fi
+
+  info "Waiting for Firecrawl (best-effort; first boot takes ~30-60s)..."
+  if ! poll_url "http://localhost:3002/" 60 "firecrawl"; then
+    warn "Firecrawl health check did not pass within 120s."
+    warn "The sandbox will still launch; searches may fail until Firecrawl is up."
+    warn "Tail logs with: ${DC[*]} logs -f firecrawl"
+  fi
+else
+  hdr "Backend services skipped"
+  info "You chose not to start the Docker backend now."
+  info "To start later, re-run this script with --start-backend or set START_BACKEND=1 in the environment."
 fi
 
 hdr "Launch Hermes sandbox"
 
 KIT_PATH="$SCRIPT_DIR/sandbox"
 
-info "Sandbox kit:    $KIT_PATH"
-info "Workspace mount: $WORKSPACE"
+info "Sandbox kit:       $KIT_PATH"
+info "Workspace mount:   $WORKSPACE"
+info "Persistence mount: $PERSIST"
 info "Validating kit..."
 sbx kit validate "$KIT_PATH"
 ok "Kit is valid"
-
-have_secret() { sbx secret ls 2>/dev/null | awk '{print $2}' | grep -qx "$1"; }
-
-CREDS_FOUND=()
-for svc in anthropic openai openrouter; do
-  if have_secret "$svc"; then CREDS_FOUND+=("$svc"); fi
-done
-
-if [ ${#CREDS_FOUND[@]} -gt 0 ]; then
-  ok "Host-side credentials detected: ${CREDS_FOUND[*]}"
-  ok "Hermes will pick them up automatically (proxy-managed inside the VM)."
-else
-  warn "No host-side LLM credentials found yet."
-  warn "Before Hermes can talk to a model, store a key on the HOST with one of:"
-  printf "    %ssbx secret set -g anthropic%s\n" "$BLD" "$RST"
-  printf "    %ssbx secret set -g openai%s\n"    "$BLD" "$RST"
-  printf "    %ssbx secret set -g openrouter%s\n" "$BLD" "$RST"
-  warn "Global secrets only apply at sandbox creation: run \`sbx rm <name>\` and re-run this script after adding one."
-fi
 
 cat <<EOF
 
@@ -227,15 +341,12 @@ ${DIM}Inside the sandbox:${RST}
     Nous Portal.
 
 ${DIM}Restart later with:${RST} ${BLD}sbx run secure-hermes${RST} (or the sbx TUI, or ./setup.sh)
-${DIM}Tail redaction events with:${RST} ${BLD}${DC[*]} logs -f sanitizer-proxy${RST}
+${DIM}Tail redaction events with:${RST} ${BLD}${DC[*]:-docker compose} logs -f sanitizer-proxy${RST}
 
 EOF
 
 cd "$WORKSPACE"
-# Kit is `kind: mixin` layered on top of the built-in `shell` agent.
-# Positional arg = built-in agent type (`shell`), NOT the mixin name.
-# Default sandbox name is `shell-<workdir>`; we pin it to avoid collisions
-# with other shell-based sandboxes the user may have.
+
 SANDBOX_NAME="secure-hermes"
 
 if sbx ls 2>/dev/null | awk 'NR>1 {print $1}' | grep -qx "$SANDBOX_NAME"; then
@@ -251,5 +362,8 @@ if sbx ls 2>/dev/null | awk 'NR>1 {print $1}' | grep -qx "$SANDBOX_NAME"; then
   ok "Sandbox '$SANDBOX_NAME' exists — attaching (preserves Hermes memory and installed deps)."
   exec sbx run "$SANDBOX_NAME"
 else
-  exec sbx run --name "$SANDBOX_NAME" --kit "$KIT_PATH" shell
+  sbx create --name "$SANDBOX_NAME" --kit "$KIT_PATH" shell "$WORKSPACE" "$PERSIST"
+  sbx exec -d "$SANDBOX_NAME" bash -c 'printf "%s\n" "export PERSIST_DIR=$1" >> /etc/sandbox-persistent.sh' -- "$PERSIST"
+  sbx exec -d "$SANDBOX_NAME" bash -c '/home/agent/setup-persist.sh'
+  exec sbx run "$SANDBOX_NAME"
 fi
