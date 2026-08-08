@@ -360,10 +360,10 @@ if sbx ls 2>/dev/null | awk 'NR>1 {print $1}' | grep -qx "$SANDBOX_NAME"; then
     exit 1
   fi
   ok "Sandbox '$SANDBOX_NAME' exists — attaching (preserves Hermes memory and installed deps)."
-  exec sbx run "$SANDBOX_NAME"
+  exec sbx run --kit "$KIT_PATH" "$SANDBOX_NAME"
 else
-  sbx create --name "$SANDBOX_NAME" --kit "$KIT_PATH" shell "$WORKSPACE" "$PERSIST"
+  sbx create --name "$SANDBOX_NAME" --kit "$KIT_PATH" hermes "$WORKSPACE" "$PERSIST"
   sbx exec -d "$SANDBOX_NAME" bash -c 'printf "%s\n" "export PERSIST_DIR=$1" >> /etc/sandbox-persistent.sh' -- "$PERSIST"
   sbx exec -d "$SANDBOX_NAME" bash -c '/home/agent/setup-persist.sh'
-  exec sbx run "$SANDBOX_NAME"
+  exec sbx run --kit "$KIT_PATH" "$SANDBOX_NAME"
 fi

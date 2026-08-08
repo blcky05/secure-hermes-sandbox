@@ -11,23 +11,45 @@ services:
   hindsight:
     image: ghcr.io/vectorize-io/hindsight:latest
     container_name: hindsight
+    restart: unless-stopped
     networks:
       - secure-search-net
     depends_on:
       pasteguard:
         condition: service_healthy
+    env_file:
+      - ./hindsight/.env # HINDSIGHT_API_LLM_API_KEY
     environment:
       HINDSIGHT_API_LLM_PROVIDER: openai
-      HINDSIGHT_API_LLM_MODEL: qwen/qwen3.5-9b
+      HINDSIGHT_API_LLM_MODEL: ${HINDSIGHT_API_LLM_MODEL:-openai/gpt-oss-20b}
       HINDSIGHT_API_LLM_BASE_URL: http://pasteguard:3000/openai/v1
+      HINDSIGHT_API_LLM_API_KEY: ${HINDSIGHT_API_LLM_API_KEY:?LLM API key is required}
+      HINDSIGHT_API_LLM_TIMEOUT: 240
       HINDSIGHT_API_PORT: 9077
-    env_file:
-      - ./hindsight/.env
+      HINDSIGHT_CP_DATAPLANE_API_URL: http://localhost:9077 # must match the api port
+      PORT: 9999 # dashboard
+      HINDSIGHT_API_WORKER_ID: hindsight-docker
+      HINDSIGHT_API_EMBEDDINGS_PROVIDER: openai
+      HINDSIGHT_API_EMBEDDINGS_OPENAI_BASE_URL: https://openrouter.ai/api/v1
+      HINDSIGHT_API_EMBEDDINGS_OPENAI_API_KEY: ${HINDSIGHT_API_EMBEDDINGS_OPENAI_API_KEY:?Embeddings API key is required in default set-up}
+      HINDSIGHT_API_EMBEDDINGS_OPENAI_MODEL: ${HINDSIGHT_API_EMBEDDINGS_OPENAI_MODEL:-sentence-transformers/all-minilm-l6-v2}
+      HINDSIGHT_API_RERANKER_PROVIDER: local
+      HINDSIGHT_API_RERANKER_LOCAL_MODEL: ${HINDSIGHT_API_RERANKER_LOCAL_MODEL:-cross-encoder/ms-marco-MiniLM-L-6-v2}
+      HINDSIGHT_API_RERANKER_LOCAL_MAX_CONCURRENT: 4
+      HINDSIGHT_API_RERANKER_LOCAL_FP16: true
+      HINDSIGHT_API_RERANKER_LOCAL_BUCKET_BATCHING: true
+      HINDSIGHT_API_RERANKER_LOCAL_BATCH_SIZE: 32
+      HINDSIGHT_API_RERANKER_OPENROUTER_MODEL: ${HINDSIGHT_API_RERANKER_OPENROUTER_MODEL:-cohere/rerank-v3.5}
     ports:
       - "9077:9077" # API
       - "8000:8000" # dashboard
+      - "9999:9999" # dashboard
+    volumes:
+      # - C:\Users\chris\.hindsight-data:/home/hindsight/.pg0
+      - ${USERPROFILE:-${HOME}}/.hindsight-docker:/home/hindsight/.pg0
   pasteguard:
-    image: ghcr.io/sgasser/pasteguard:eu
+    # image: ghcr.io/sgasser/pasteguard:0.4.2-eu # newer versions replaced presidio with GLiNER
+    image: ghcr.io/sgasser/pasteguard:latest
     container_name: secure-hermes-pasteguard
     networks:
       - secure-search-net
@@ -49,10 +71,10 @@ services:
       # Number of presidio workers
       WORKERS: 4
     user: root  
-    # 1. Run the patch script, then launch the command
-    entrypoint: ["/bin/sh", "/usr/local/bin/patch_config.sh"]
-    # 2. This command is passed to "$@" in the script above
-    command: ["/usr/bin/supervisord", "-c", "/etc/supervisor/conf.d/pasteguard.conf"]
+    # # 1. Run the patch script, then launch the command
+    # entrypoint: ["/bin/sh", "/usr/local/bin/patch_config.sh"]
+    # # 2. This command is passed to "$@" in the script above
+    # command: ["/usr/bin/supervisord", "-c", "/etc/supervisor/conf.d/pasteguard.conf"]
     volumes:
       - ./pasteguard/patch_config.sh:/usr/local/bin/patch_config.sh
       - ./pasteguard/config.yaml:/pasteguard/config.yaml:ro

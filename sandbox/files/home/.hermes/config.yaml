@@ -23,7 +23,7 @@ web:
 
 model:
   <<: *proxy_endpoint
-  default: moonshotai/kimi-k2.7-code
+  default: z-ai/glm-5.2
   api_mode: chat_completions
 
 approvals:
@@ -43,22 +43,22 @@ auxiliary:
     extra_body: {}
   compression:
     <<: *proxy_endpoint
-    model: meta-llama/llama-3.1-8b-instruct
+    model: stepfun/step-3.7-flash
     timeout: 120
     extra_body: {}
   skills_hub:
     <<: *openrouter_endpoint
-    model: ''
+    model: stepfun/step-3.7-flash
     timeout: 30
     extra_body: {}
   approval:
     <<: *proxy_endpoint
-    model: ''
+    model: stepfun/step-3.7-flash
     timeout: 30
     extra_body: {}
   mcp:
     <<: *openrouter_endpoint
-    model: ''
+    model: stepfun/step-3.7-flash
     timeout: 30
     extra_body: {}
   title_generation:
@@ -83,7 +83,7 @@ auxiliary:
     extra_body: {}
   profile_describer:
     <<: *proxy_endpoint
-    model: ''
+    model: stepfun/step-3.7-flash
     timeout: 60
     extra_body: {}
   curator:
@@ -96,3 +96,6 @@ auxiliary:
     model: ''
     timeout: 60
     extra_body: {}
+mcp_servers:
+  remote_api:
+    url: "${QMD_MCP_URL}"

@@ -47,4 +47,4 @@ done
 
 touch "$FLAG"
 
-hermes postinstall
+# hermes postinstall

@@ -1,6 +1,6 @@
 schemaVersion: '1'
-kind: mixin
-name: hermes-secure2
+kind: agent
+name: hermes
 displayName: Hermes (Secure Sandbox)
 description: >-
   Mixin on top of the built-in `shell` agent. Installs Hermes and points
@@ -8,6 +8,12 @@ description: >-
   flows through a PasteGuard sanitizer and is forwarded to the LLM provider,
   here OpenRouter. Credentials are already proxy-managed by `shell` —
   we only add Hermes-specific config here.
+
+agent:
+  image: "docker/sandbox-templates:shell-docker"
+  aiFilename: AGENTS.md
+  entrypoint:
+    run: [bash]
 
 network:
   allowedDomains:
@@ -19,6 +25,8 @@ network:
     - 'localhost:8765'
     - 'host.docker.internal:9077' # hindsight
     - 'localhost:9077'
+    - 'host.docker.internal:8181' # qmd
+    - 'localhost:8181'
     - 'hermes-agent.nousresearch.com:443'
     - 'portal.nousresearch.com:443'
     - 'inference-api.nousresearch.com:443'
@@ -36,13 +44,13 @@ network:
     - 'openrouter.ai:443'
   serviceDomains:
     host.docker.internal: proxydocker
-    openrouter.ai: openrouter-hermes
+    openrouter.ai: openrouter
     localhost: proxyendpoint
   serviceAuth:
     proxydocker:
       headerName: Authorization # Overwrite this header
       valueFormat: "Bearer %s"
-    openrouterHermes:
+    openrouter:
       headerName: Authorization # Overwrite this header
       valueFormat: "Bearer %s"
     proxyendpoint:
@@ -54,14 +62,20 @@ credentials:
     proxydocker:
       file:
         path: "/home/chris/Repositories/secure-hermes-sandbox/sandbox/openrouter.key"
-    openrouterHermes:
+      env:
+        - OPENROUTER_API_KEY
+    openrouter:
       file:
         path: "/home/chris/Repositories/secure-hermes-sandbox/sandbox/openrouter.key"
+      env:
+        - OPENROUTER_API_KEY
     proxyendpoint:
       file:
         path: "/home/chris/Repositories/secure-hermes-sandbox/sandbox/openrouter.key"
-      # env:
-      #   - OPENROUTER_GENERAL_API_KEY # Host-side credential lookup
+      env:
+        - OPENROUTER_API_KEY # Host-side credential lookup
+
+# run: sbx secret set-custom -g --host localhost --host host.docker.internal --host openrouter.ai --env OPENROUTER_API_KEY --placeholder "sk-or-{rand}" --value "$OPENROUTER_GENERAL_API_KEY"
 
 environment:
   variables:
@@ -76,32 +90,47 @@ environment:
     API_SERVER_HOST: '0.0.0.0'
     API_SERVER_PORT: '8642'
     API_SERVER_KEY: 'd5aa011d8aafdfa945c93a583c9eaf4076c4a27058b2a0c4a1cd3e7e532491e4' # openssl rand -hex 32
-  # proxyManaged:
-  #   - OPENROUTER_API_KEY # Set the in-VM env var to "proxy-managed"
+    HERMES_HOME: /home/agent/.hermes
+    HERMES_DASHBOARD_BASIC_AUTH_USERNAME: 'admin'
+    HERMES_DASHBOARD_BASIC_AUTH_PASSWORD: 'admin'
+    QMD_MCP_URL: 'http://host.docker.internal:8181/mcp'
+  proxyManaged:
+    - OPENROUTER_API_KEY # Set the in-VM env var to "proxy-managed"
 
 commands:
   install:
     - command: |
+        LOGFILE=/home/agent/.setup/hermes_install.log
+
         mkdir -p /home/agent/.setup
-        if [ ! -f /home/agent/.setup/hermes_installed ]; then
-          curl -fsSL https://raw.githubusercontent.com/NousResearch/hermes-agent/main/scripts/install.sh | bash -s -- --skip-setup  --hermes-home /tmp/hermes-throwaway
-          touch /home/agent/.setup/hermes_installed
-        else
-          echo "Hermes already installed — skipping"
-        fi
+
+        {
+          if [ ! -f /home/agent/.setup/hermes_installed ]; then
+            curl -fsSL https://raw.githubusercontent.com/NousResearch/hermes-agent/main/scripts/install.sh | \
+              bash -s -- --skip-setup --hermes-home /tmp/hermes-throwaway
+            touch /home/agent/.setup/hermes_installed
+          else
+            echo "Hermes already installed — skipping"
+          fi
+        } >> "$LOGFILE" 2>&1
       user: "1000"
       description: Install NousResearch Hermes Agent once
 
     - command: |
+        LOGFILE=/home/agent/.setup/tirith_install.log
+
         mkdir -p /home/agent/.setup
-        if [ ! -f /home/agent/.setup/tirith_installed ]; then
-          curl -fsSL https://raw.githubusercontent.com/sheeki03/tirith/main/scripts/install.sh | bash
-          /tmp/tirith-install.sh
-          eval "$(~/.local/bin/tirith init)"
-          touch /home/agent/.setup/tirith_installed
-        else
-          echo "Tirith already installed — skipping"
-        fi
+
+        {
+          if [ ! -f /home/agent/.setup/tirith_installed ]; then
+            curl -fsSL https://raw.githubusercontent.com/sheeki03/tirith/main/scripts/install.sh | bash
+            /tmp/tirith-install.sh
+            eval "$(~/.local/bin/tirith init)"
+            touch /home/agent/.setup/tirith_installed
+          else
+            echo "Tirith already installed — skipping"
+          fi
+        } >> "$LOGFILE" 2>&1
       user: "1000"
       description: Install Tirith once
 
