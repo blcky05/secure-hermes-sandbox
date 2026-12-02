@@ -1,0 +1,101 @@
+.proxy_template: &proxy_endpoint
+  provider: openrouter
+  base_url: ${HERMES_LLM_BASE_URL}
+  api_key: ${OPENROUTER_API_KEY}
+  models_url: ${HERMES_MODELS_URL}
+
+.openrouter_template: &openrouter_endpoint
+  provider: openrouter
+  base_url: ${HERMES_AUX_BASE_URL}
+  api_key: ${OPENROUTER_API_KEY}
+  models_url: ${HERMES_MODELS_URL}
+
+terminal:
+  backend: local
+# agent:
+#   disabled_toolsets:
+#     - browser
+
+web:
+  backend: "firecrawl"
+  search_backend: "firecrawl"
+  extract_backend: "firecrawl"
+
+model:
+  <<: *proxy_endpoint
+  default: z-ai/glm-5.2
+  api_mode: chat_completions
+
+approvals:
+  mode: smart
+
+auxiliary:
+  vision:
+    <<: *openrouter_endpoint
+    model: ~google/gemini-flash-latest
+    timeout: 120
+    extra_body: {}
+    download_timeout: 30
+  web_extract:
+    <<: *openrouter_endpoint
+    model: ''
+    timeout: 360
+    extra_body: {}
+  compression:
+    <<: *proxy_endpoint
+    model: stepfun/step-3.7-flash
+    timeout: 120
+    extra_body: {}
+  skills_hub:
+    <<: *openrouter_endpoint
+    model: stepfun/step-3.7-flash
+    timeout: 30
+    extra_body: {}
+  approval:
+    <<: *proxy_endpoint
+    model: stepfun/step-3.7-flash
+    timeout: 30
+    extra_body: {}
+  mcp:
+    <<: *openrouter_endpoint
+    model: stepfun/step-3.7-flash
+    timeout: 30
+    extra_body: {}
+  title_generation:
+    <<: *proxy_endpoint
+    model: meta-llama/llama-3.1-8b-instruct
+    timeout: 30
+    extra_body: {}
+  tts_audio_tags:
+    <<: *proxy_endpoint
+    model: ''
+    timeout: 30
+    extra_body: {}
+  triage_specifier:
+    <<: *proxy_endpoint
+    model: ''
+    timeout: 120
+    extra_body: {}
+  kanban_decomposer:
+    <<: *proxy_endpoint
+    model: ''
+    timeout: 180
+    extra_body: {}
+  profile_describer:
+    <<: *proxy_endpoint
+    model: stepfun/step-3.7-flash
+    timeout: 60
+    extra_body: {}
+  curator:
+    <<: *openrouter_endpoint
+    model: ''
+    timeout: 600
+    extra_body: {}
+  monitor:
+    <<: *proxy_endpoint
+    model: ''
+    timeout: 60
+    extra_body: {}
+mcp_servers:
+  remote_api:
+    url: "${QMD_MCP_URL}"

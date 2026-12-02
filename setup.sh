@@ -1,5 +1,9 @@
 #!/usr/bin/env zsh
-# One-click setup: backend stack + Hermes sandbox.
+# Hermes sandbox setup.
+#   ./setup.sh [create] [flags]   create a sandbox (default)
+#   ./setup.sh stack              start the privacy stack (docker compose)
+#   ./setup.sh secrets [--sandbox NAME] [--ref REF | --command CMD]
+# See README.md / `./setup.sh --help`.
 
 emulate -L sh 2>/dev/null || true
 set -euo pipefail
@@ -103,59 +107,29 @@ existing_sandbox_workspace() {
   '
 }
 
-hdr "Preflight"
 
-require_cmd docker \
-  "Docker is not installed. Install Docker Desktop from https://docs.docker.com/desktop/"
+usage() {
+  cat <<'USAGE'
+Usage:
+  setup.sh [create] [--sync|--no-sync] [--privacy|--direct] [--name N]
+                    [--shared-dir DIR] [--workspace DIR] [--publish HOSTPORT]
+                    [--api-port PORT] [--sync-interval S] [--skip-secret-check]
+                    [--mount PATH]... [--mount-ro PATH]... [--dry-run]
+  setup.sh stack
+  setup.sh secrets [--sandbox NAME] [--ref REF | --command CMD]
 
-if ! docker info >/dev/null 2>&1; then
-  abort "Docker daemon is not reachable. Start Docker Desktop and re-run."
-fi
-ok "Docker daemon reachable"
+Defaults: --sync --privacy, --name secure-hermes-<timestamp>,
+          --shared-dir ~/.local/share/secure-hermes/shared, API port 8642.
+--sync   shared skills/memories + shared Hindsight bank `hermes`.
+--no-sync isolated sandbox + own Hindsight bank `hermes-<timestamp>`.
+USAGE
+}
 
-if docker compose version >/dev/null 2>&1; then
-  DC=(docker compose)
-elif command -v docker-compose >/dev/null 2>&1; then
-  DC=(docker-compose)
-else
-  abort "Neither 'docker compose' nor 'docker-compose' is available."
-fi
-ok "Docker Compose available: ${DC[*]}"
-
-require_cmd sbx \
-  "The 'sbx' CLI is not installed. Install it with: brew install docker/tap/sbx (then run: sbx login)"
-ok "sbx CLI available: $(sbx --version 2>/dev/null | head -n1 || echo unknown)"
-
-hdr "Workspace bootstrap"
-
-choose_workspace
-mkdir -p "$WORKSPACE"
-seed_workspace
-ok "$WORKSPACE ready (mounted into the sandbox at launch)"
-
-if [ ! -f .env ]; then
-  cp .env.example .env
-  warn ".env created from .env.example — only host-side options for Firecrawl/SearXNG live here."
-  warn "LLM provider keys belong on the host keychain via 'sbx secret set -g <service>', NOT in .env."
-else
-  ok ".env already present (left untouched)"
-fi
-
-hdr "Backend services (Presidio + Firecrawl + sanitizer)"
-
-info "Refreshing corporate CA certificates for Docker build..."
-if bash "$SCRIPT_DIR/refresh-corp-ca.sh"; then
-  ok "Corporate CA bundle written to presidio/corp-ca.crt"
-else
-  warn "refresh-corp-ca.sh failed — proceeding without updated CA bundle."
-  warn "If the presidio-analyzer build fails, run ./refresh-corp-ca.sh manually."
-fi
-
-"${DC[@]}" up --build -d
+DEFAULT_SHARED_DIR="$HOME/.local/share/secure-hermes/shared"
+KITS_DIR="$SCRIPT_DIR/sandbox/kits"
 
 poll_url() {
-  local url="$1" max_attempts="$2" label="$3"
-  local attempt=1
+  local url="$1" max_attempts="$2" label="$3" attempt=1
   while [ "$attempt" -le "$max_attempts" ]; do
     if curl -fsS -o /dev/null --max-time 3 "$url"; then
       ok "$label is healthy ($url)"
@@ -169,87 +143,206 @@ poll_url() {
   return 1
 }
 
-info "Waiting for the sanitizer proxy to become healthy..."
-if ! poll_url "http://localhost:5050/health" 60 "sanitizer-proxy"; then
-  err "sanitizer-proxy never became healthy. Last 50 log lines:"
-  "${DC[@]}" logs --tail 50 sanitizer-proxy || true
-  exit 1
-fi
+compose_cmd() {
+  if docker compose version >/dev/null 2>&1; then
+    DC=(docker compose)
+  elif command -v docker-compose >/dev/null 2>&1; then
+    DC=(docker-compose)
+  else
+    abort "Neither 'docker compose' nor 'docker-compose' is available."
+  fi
+}
 
-info "Waiting for Firecrawl (best-effort; first boot takes ~30-60s)..."
-# Firecrawl has no /health route; the root `/` returns 200 once the API is ready.
-if ! poll_url "http://localhost:3002/" 60 "firecrawl"; then
-  warn "Firecrawl health check did not pass within 120s."
-  warn "The sandbox will still launch; searches may fail until Firecrawl is up."
-  warn "Tail logs with: ${DC[*]} logs -f firecrawl"
-fi
+seed_env() {
+  if [ ! -f .env ]; then
+    cp .env.example .env
+    warn ".env created from .env.example (host-side Firecrawl/SearXNG options only)."
+    warn "LLM keys never go in .env: register them with './setup.sh secrets'."
+  fi
+}
 
-hdr "Launch Hermes sandbox"
+cmd_stack() {
+  hdr "Privacy stack (PasteGuard + Presidio + Firecrawl + sanitizer + Hindsight)"
+  require_cmd docker "Docker is not installed."
+  docker info >/dev/null 2>&1 || abort "Docker daemon is not reachable."
+  compose_cmd
+  seed_env
+  info "Refreshing corporate CA certificates for Docker build..."
+  if bash "$SCRIPT_DIR/refresh-corp-ca.sh"; then
+    ok "Corporate CA bundle written to presidio/corp-ca.crt"
+  else
+    warn "refresh-corp-ca.sh failed — proceeding without updated CA bundle."
+  fi
+  "${DC[@]}" up --build -d
+  poll_url "http://localhost:5050/health" 60 "sanitizer-proxy" \
+    || { "${DC[@]}" logs --tail 50 sanitizer-proxy || true; abort "sanitizer-proxy never became healthy."; }
+  poll_url "http://localhost:4000/health" 30 "pasteguard" || warn "pasteguard not healthy yet"
+  poll_url "http://localhost:9077/health" 30 "hindsight" || warn "hindsight not healthy yet (first boot can be slow)"
+  poll_url "http://localhost:4002/" 30 "firecrawl" || warn "firecrawl not healthy yet (best-effort)"
+}
 
-KIT_PATH="$SCRIPT_DIR/sandbox"
+have_secret() { sbx secret ls 2>/dev/null | grep -qiw "$1"; }
 
-info "Sandbox kit:    $KIT_PATH"
-info "Workspace mount: $WORKSPACE"
-info "Validating kit..."
-sbx kit validate "$KIT_PATH"
-ok "Kit is valid"
+cmd_secrets() {
+  local sandbox="" ref="" command=""
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --sandbox) sandbox="$2"; shift 2 ;;
+      --ref) ref="$2"; shift 2 ;;
+      --command) command="$2"; shift 2 ;;
+      *) abort "secrets: unknown option $1" ;;
+    esac
+  done
+  require_cmd sbx "The 'sbx' CLI is not installed."
+  local args=(secret set openrouter)
+  [ -z "$sandbox" ] || args+=(--sandbox "$sandbox")
+  [ -z "$ref" ] || args+=(--ref "$ref")
+  [ -z "$command" ] || args+=(--command "$command")
+  info "Registering the OpenRouter key with the sbx host credential proxy (never written to disk)."
+  info "Running: sbx ${args[*]}  (sbx prompts for the value unless --ref/--command is used)"
+  sbx "${args[@]}"
+  ok "Done. Global secrets are applied at sandbox creation; recreate existing sandboxes to pick them up."
+}
 
-have_secret() { sbx secret ls 2>/dev/null | awk '{print $2}' | grep -qx "$1"; }
+cmd_create() {
+  local sync=1 route=privacy name="" shared_dir="" publish="" api_port=8642
+  local interval=5 dry=0 skip_secret=0
+  local user_mounts=() m p
+  WORKSPACE=""
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --sync) sync=1; shift ;;
+      --no-sync) sync=0; shift ;;
+      --privacy) route=privacy; shift ;;
+      --direct) route=direct; shift ;;
+      --name) name="$2"; shift 2 ;;
+      --shared-dir) shared_dir="$2"; shift 2 ;;
+      --workspace) HERMES_WORKSPACE="$2"; shift 2 ;;
+      --publish) publish="$2"; shift 2 ;;
+      --api-port) api_port="$2"; shift 2 ;;
+      --sync-interval) interval="$2"; shift 2 ;;
+      --skip-secret-check) skip_secret=1; shift ;;
+      --mount|--mount-ro)
+        [ $# -ge 2 ] || abort "$1 needs a path"
+        m="$2"
+        case "$m" in "~"|"~/"*|/*) ;; *) m="$PWD/$m" ;; esac
+        p="$(expand_path "$m")"
+        [ -d "$p" ] || abort "$1: not a directory: $2"
+        if [ "$1" = --mount ]; then
+          [ "$p" != / ] && [ "$p" != "${HOME:A}" ] || abort "--mount: refusing read-write mount of $p (use --mount-ro)"
+          user_mounts+=("$p")
+        else
+          user_mounts+=("$p:ro")
+        fi
+        shift 2 ;;
+      --dry-run) dry=1; shift ;;
+      -h|--help) usage; exit 0 ;;
+      *) usage >&2; abort "create: unknown option $1" ;;
+    esac
+  done
 
-CREDS_FOUND=()
-for svc in anthropic openai openrouter; do
-  if have_secret "$svc"; then CREDS_FOUND+=("$svc"); fi
-done
+  local ts; ts="$(date +%Y%m%d%H%M%S)"
+  [ -n "$name" ] || name="secure-hermes-$ts"
+  [ -n "$shared_dir" ] || shared_dir="$DEFAULT_SHARED_DIR"
+  shared_dir="$(expand_path "$shared_dir")"
 
-if [ ${#CREDS_FOUND[@]} -gt 0 ]; then
-  ok "Host-side credentials detected: ${CREDS_FOUND[*]}"
-  ok "Hermes will pick them up automatically (proxy-managed inside the VM)."
-else
-  warn "No host-side LLM credentials found yet."
-  warn "Before Hermes can talk to a model, store a key on the HOST with one of:"
-  printf "    %ssbx secret set -g anthropic%s\n" "$BLD" "$RST"
-  printf "    %ssbx secret set -g openai%s\n"    "$BLD" "$RST"
-  printf "    %ssbx secret set -g openrouter%s\n" "$BLD" "$RST"
-  warn "Global secrets only apply at sandbox creation: run \`sbx rm <name>\` and re-run this script after adding one."
-fi
+  local bank="hermes"
+  [ "$sync" -eq 1 ] || bank="hermes-$ts"
 
-cat <<EOF
+  hdr "Preflight"
+  require_cmd sbx "The 'sbx' CLI is not installed. Install it with: brew install docker/tap/sbx (then run: sbx login)"
+  ok "sbx CLI available: $(sbx --version 2>/dev/null | head -n1 || echo unknown)"
 
-${BLD}Now launching the sandbox (shell agent + Hermes mixin).${RST}
-${DIM}Inside the sandbox:${RST}
-  - You land at a bash prompt. Type ${BLD}hermes${RST} to start the agent.
-  - ANTHROPIC_API_KEY / OPENAI_API_KEY / OPENROUTER_API_KEY / FIRECRAWL_API_KEY
-    all read ${BLD}proxy-managed${RST} — that is correct. The real values stay
-    on your host and are injected by the sbx credential proxy.
-  - Web search is wired through the sanitizer proxy via
-    ${BLD}FIRECRAWL_API_URL=http://host.docker.internal:5050${RST}.
-  - For OAuth instead of host-side keys, run ${BLD}hermes setup${RST} and pick
-    Nous Portal.
+  if [ "$dry" -eq 1 ] && [ -z "${HERMES_WORKSPACE:-}" ]; then
+    WORKSPACE="$HOME/secure-hermes-workspace"
+  else
+    choose_workspace
+  fi
 
-${DIM}Restart later with:${RST} ${BLD}sbx run secure-hermes${RST} (or the sbx TUI, or ./setup.sh)
-${DIM}Tail redaction events with:${RST} ${BLD}${DC[*]} logs -f sanitizer-proxy${RST}
+  local kit_args=(--kit "$KITS_DIR/hermes")
+  local kit_arg_flags=(--kit-arg "hermes.HERMES_API_PORT=$api_port" --kit-arg "hermes.HINDSIGHT_BANK_PREFIX=$bank")
+  kit_args+=(--kit "$KITS_DIR/route-$route")
+  local extra_paths=()
+  if [ "$sync" -eq 1 ]; then
+    kit_args+=(--kit "$KITS_DIR/sync")
+    kit_arg_flags+=(--kit-arg "sync.HERMES_SYNC_DIR=$shared_dir" --kit-arg "sync.HERMES_SYNC_INTERVAL=$interval")
+    extra_paths+=("$shared_dir")
+  fi
+  extra_paths+=("${user_mounts[@]}")
 
-EOF
+  info "Validating kits..."
+  sbx kit validate "$KITS_DIR/hermes" --kit-arg "hermes.HERMES_API_PORT=$api_port" --kit-arg "hermes.HINDSIGHT_BANK_PREFIX=$bank" >/dev/null || abort "kit hermes invalid"
+  sbx kit validate "$KITS_DIR/route-$route" >/dev/null || abort "kit route-$route invalid"
+  if [ "$sync" -eq 1 ]; then
+    sbx kit validate "$KITS_DIR/sync" --kit-arg "sync.HERMES_SYNC_DIR=$shared_dir" --kit-arg "sync.HERMES_SYNC_INTERVAL=$interval" >/dev/null || abort "kit sync invalid"
+  fi
+  ok "Kits valid"
 
-cd "$WORKSPACE"
-# Kit is `kind: mixin` layered on top of the built-in `shell` agent.
-# Positional arg = built-in agent type (`shell`), NOT the mixin name.
-# Default sandbox name is `shell-<workdir>`; we pin it to avoid collisions
-# with other shell-based sandboxes the user may have.
-SANDBOX_NAME="secure-hermes"
-
-if sbx ls 2>/dev/null | awk 'NR>1 {print $1}' | grep -qx "$SANDBOX_NAME"; then
-  EXISTING_WORKSPACE="$(existing_sandbox_workspace "$SANDBOX_NAME")"
-  if [ -n "$EXISTING_WORKSPACE" ] && [ "${EXISTING_WORKSPACE:A}" != "${WORKSPACE:A}" ]; then
-    err "Sandbox '$SANDBOX_NAME' already exists with workspace:"
-    err "  $EXISTING_WORKSPACE"
-    err "Requested workspace:"
-    err "  $WORKSPACE"
-    err "Run with that existing workspace, or remove the sandbox first: sbx rm $SANDBOX_NAME"
+  if sbx ls 2>/dev/null | awk 'NR>1 {print $1}' | grep -qx "$name"; then
+    err "Sandbox '$name' already exists (workspace: $(existing_sandbox_workspace "$name"))."
+    err "Refusing to reuse it: its kit config would be stale. Remove it first:  sbx rm $name"
+    err "Or re-attach without changes:  sbx run --name $name"
     exit 1
   fi
-  ok "Sandbox '$SANDBOX_NAME' exists — attaching (preserves Hermes memory and installed deps)."
-  exec sbx run "$SANDBOX_NAME"
-else
-  exec sbx run --name "$SANDBOX_NAME" --kit "$KIT_PATH" shell
-fi
+
+  if [ "$skip_secret" -eq 0 ] && [ "$dry" -eq 0 ]; then
+    if ! have_secret openrouter; then
+      err "No 'openrouter' secret registered with sbx."
+      err "Register it (not stored on disk):  ./setup.sh secrets"
+      err "(per-sandbox: ./setup.sh secrets --sandbox <name> after creation, then --skip-secret-check)"
+      exit 1
+    fi
+    ok "openrouter secret present"
+  fi
+
+  if [ "$route" = privacy ] && [ "$dry" -eq 0 ]; then
+    local down=()
+    for u in 4000 5050 9077; do
+      curl -fsS -o /dev/null --max-time 3 "http://localhost:$u/health" || down+=("$u")
+    done
+    if [ ${#down[@]} -gt 0 ]; then
+      warn "Privacy stack not healthy on port(s): ${down[*]}"
+      local ans=""
+      if [ -t 0 ]; then
+        printf "Start it now with './setup.sh stack'? [y/N] "; IFS= read -r ans
+      fi
+      case "$ans" in
+        y|Y) cmd_stack ;;
+        *) abort "Start the stack first: ./setup.sh stack  (or use --direct)" ;;
+      esac
+    else
+      ok "Privacy stack healthy (4000/5050/9077)"
+    fi
+  fi
+
+  local sbx_cmd=(sbx run --name "$name")
+  [ -z "$publish" ] || sbx_cmd+=(-p "$publish:$api_port")
+  sbx_cmd+=("${kit_args[@]}" "${kit_arg_flags[@]}" shell "$WORKSPACE" "${extra_paths[@]}")
+
+  if [ "$dry" -eq 1 ]; then
+    printf "%s" "${sbx_cmd[0]}"
+    local a
+    for a in "${sbx_cmd[@]:1}"; do printf " %q" "$a"; done
+    printf "\n"
+    return 0
+  fi
+
+  mkdir -p "$WORKSPACE"
+  seed_workspace
+  seed_env
+  [ "$sync" -eq 0 ] || mkdir -p "$shared_dir"
+  info "Sandbox $name | route=$route | sync=$sync | bank=$bank"
+  [ -z "$publish" ] || info "Hermes API: http://127.0.0.1:$publish (start 'hermes gateway' in the sandbox)"
+  exec "${sbx_cmd[@]}"
+}
+
+sub="create"
+case "${1:-}" in
+  create|stack|secrets) sub="$1"; shift ;;
+  -h|--help|help) usage; exit 0 ;;
+esac
+case "$sub" in
+  create) cmd_create "$@" ;;
+  stack) cmd_stack ;;
+  secrets) cmd_secrets "$@" ;;
+esac

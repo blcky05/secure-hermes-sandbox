@@ -1,0 +1,34 @@
+#!/usr/bin/env python3
+"""Idempotently set Hindsight bank fields from HINDSIGHT_BANK_PREFIX.
+
+bank_id = PREFIX, bank_id_template = PREFIX-{profile}. Only those two keys are
+rewritten, in ~/.hermes/hindsight/config.json and profiles/*/hindsight/config.json.
+"""
+import glob
+import json
+import os
+import sys
+
+home = os.environ.get("HERMES_HOME") or os.path.expanduser("~/.hermes")
+prefix = os.environ.get("HINDSIGHT_BANK_PREFIX") or "hermes"
+paths = [os.path.join(home, "hindsight", "config.json")]
+paths += glob.glob(os.path.join(home, "profiles", "*", "hindsight", "config.json"))
+for p in paths:
+    if not os.path.isfile(p):
+        continue
+    try:
+        with open(p) as f:
+            cfg = json.load(f)
+    except ValueError as e:
+        print("hermes-bank-config: skip %s: %s" % (p, e), file=sys.stderr)
+        continue
+    want = {"bank_id": prefix, "bank_id_template": prefix + "-{profile}"}
+    if all(cfg.get(k) == v for k, v in want.items()):
+        continue
+    cfg.update(want)
+    tmp = p + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump(cfg, f, indent=2)
+        f.write("\n")
+    os.replace(tmp, p)
+    print("hermes-bank-config: %s -> bank_id=%s" % (p, prefix))

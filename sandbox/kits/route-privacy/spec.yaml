@@ -1,0 +1,35 @@
+schemaVersion: "2"
+kind: mixin
+name: route-privacy
+displayName: Hermes route - privacy
+description: >-
+  LLM traffic via PasteGuard (host :4000), web via sanitizer (host :5050),
+  memory via Hindsight (host :9077). Only those host ports are allowed.
+  PasteGuard forwards the client Authorization header upstream, so the
+  proxy-managed OpenRouter key is injected for host.docker.internal.
+
+permissions:
+  network:
+    allow:
+      - host.docker.internal:4000
+      - host.docker.internal:5050
+      - host.docker.internal:9077
+
+credentials:
+  - service: openrouter
+    description: OpenRouter key, forwarded by PasteGuard as Authorization.
+    required: false
+    apiKey:
+      name: OPENROUTER_API_KEY
+      proxyManaged: true
+      inject:
+        - domain: host.docker.internal
+          scheme: bearer
+
+environment:
+  variables:
+    OPENROUTER_BASE_URL: http://host.docker.internal:4000/openai/v1
+    HERMES_LLM_BASE_URL: http://host.docker.internal:4000/openai/v1
+    HERMES_AUX_BASE_URL: http://host.docker.internal:4000/openai/v1
+    HERMES_MODELS_URL: http://host.docker.internal:4000/openai/v1/models
+    FIRECRAWL_API_URL: http://host.docker.internal:5050

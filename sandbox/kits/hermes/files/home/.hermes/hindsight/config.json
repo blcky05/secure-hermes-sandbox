@@ -1,0 +1,23 @@
+{
+  "mode": "local_external",
+  "apiKey": "",
+  "timeout": 600,
+  "idle_timeout": 300,
+  "retain_tags": "",
+  "observation_scopes": "",
+  "retain_source": "",
+  "retain_user_prefix": "User",
+  "retain_assistant_prefix": "Assistant",
+  "api_url": "http://host.docker.internal:9077",
+  "bank_id": "hermes",
+  "bank_id_template": "hermes-{profile}",
+  "bank_retain_mission": "Retain durable, reusable outcomes likely to matter again across sessions. Prioritize user preferences, decision boundaries, operating constraints, verified conclusions, root-cause findings, stable environment/config facts, recurring workflow rules, notable people/companies/projects, recurring counterparties, important human communications, and actionable outputs from tools, cron, or email such as alerts, major findings, entity creation/backfills, and follow-up-required items. Do not retain conversational filler, duplicate paraphrases, routine status chatter, unverified speculation without evidence labels, intermediate debug noise unless it establishes a durable lesson, or stale experimental residue. When in doubt, keep one compact high-signal summary rather than transcript detail.",
+  "recall_prefetch_method": "recall",
+  "recall_types": "observation",
+  "recall_budget": "mid",
+  "recall_max_tokens": 4096,
+  "recall_max_input_chars": 800,
+  "auto_retain": "true",
+  "retain_every_n_turns": 1,
+  "retain_async": "true"
+}

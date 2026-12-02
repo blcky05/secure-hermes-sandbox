@@ -12,7 +12,7 @@ sanitizer-proxy  (Presidio analyze + anonymize)
 Firecrawl
 ```
 
-LLM credentials stay on the host and are injected through sbx's credential proxy; keys never enter the VM.
+LLM credentials stay on the host (sbx credential proxy); LLM calls optionally pass through PasteGuard.
 
 ## Prerequisites
 
@@ -27,47 +27,55 @@ LLM credentials stay on the host and are injected through sbx's credential proxy
 ## Quick Start
 
 ```sh
-./setup.sh
+./setup.sh secrets        # once: register the OpenRouter key with sbx (prompted, never on disk)
+./setup.sh                # = create --sync --privacy
 ```
 
-This builds the backend (Presidio + Firecrawl + sanitizer), creates the `secure-hermes` sandbox, and drops you into a shell. Type `hermes` to launch the agent.
+The workspace defaults to `~/secure-hermes-workspace/` (override with `--workspace` or `HERMES_WORKSPACE`), seeded once from `workspace-template/` (never overwrites). Inside the sandbox type `hermes`.
 
-The workspace defaults to `~/secure-hermes-workspace/` (override with `HERMES_WORKSPACE=...`). It's seeded on first run from the repo's `workspace-template/` — including `AGENTS.md`, which Hermes auto-loads into its system prompt. Edit `AGENTS.md` in the workspace to add project-specific conventions; seeding never overwrites existing files.
+## Scenarios
 
-Re-attach later (preserving installs, memory, and history):
+`./setup.sh create [flags]` — each run creates a **new, uniquely named** sandbox (`--name`, default `secure-hermes-<timestamp>`). If the name exists it refuses (`sbx rm <name>` first, or `sbx run --name <name>` to re-attach); kit config is baked at creation.
+
+| Flags | Kits | LLM route | Hindsight banks | Shared skills/memories |
+| --- | --- | --- | --- | --- |
+| `--sync --privacy` (default) | hermes + route-privacy + sync | PasteGuard `:4000` (web via sanitizer `:5050`) | `hermes`, `hermes-{profile}` | yes |
+| `--sync --direct` | hermes + route-direct + sync | `openrouter.ai` directly | shared, as above | yes |
+| `--no-sync --privacy` | hermes + route-privacy | PasteGuard | `hermes-<ts>`, `hermes-<ts>-{profile}` | no |
+| `--no-sync --direct` | hermes + route-direct | direct | isolated, as above | no |
+
+Other flags: `--shared-dir DIR` (default `~/.local/share/secure-hermes/shared`), `--publish HOSTPORT`, `--api-port` (sandbox-side Hermes API port, default 8642), `--sync-interval S`, `--skip-secret-check`, `--mount PATH` / `--mount-ro PATH` (repeatable extra host directories, read-write / read-only, mounted at the same path; `/` and `$HOME` are refused read-write), `--dry-run` (print the `sbx run` command only). Privacy mode checks the host stack (ports 4000/5050/9077) and offers `./setup.sh stack` to start it.
+
+Kits live in `sandbox/kits/`: `hermes` (install, static files, tools, API port), `route-privacy`, `route-direct` (base URLs, network allow-list, credential), `sync` (daemon). Privacy mode only allows `host.docker.internal` ports 4000/5050/9077 (plus install domains from `hermes`).
+
+## Secrets
+
+The OpenRouter key is an sbx `openrouter` service secret (proxy-managed; the VM only sees a placeholder). No key file is read or written by this repo.
 
 ```sh
-sbx run secure-hermes      # or pick it from the sbx TUI, or re-run ./setup.sh
+./setup.sh secrets                        # global (applies to sandboxes created afterwards)
+./setup.sh secrets --sandbox NAME         # scoped to one sandbox
+./setup.sh secrets --ref 'op://…' | --command 'cmd'   # dynamic source instead of a pasted value
 ```
 
-> `sbx rm secure-hermes` wipes Hermes' internal state inside the VM (`~/.hermes`, OAuth tokens, memory, history). Your workspace directory on the host is left alone — neither `sbx rm` nor `docker compose down -v` touch it.
+`create` fails with instructions if no `openrouter` secret is listed by `sbx secret ls` (use `--skip-secret-check` when relying on a sandbox-scoped one). In privacy mode the key is injected for `host.docker.internal` and PasteGuard forwards the `Authorization` header to OpenRouter. OAuth alternative: `hermes setup` → Nous Portal.
 
-## Credentials
+## Shared skills & memories (`--sync`)
 
-LLM provider keys live in your host keychain and are injected into outbound requests by sbx's [credential proxy](https://docs.docker.com/ai/sandboxes/security/credentials/) — they never enter the VM. Inside the sandbox the corresponding env vars read `proxy-managed`; that is expected.
+The shared host dir is mounted rw into each sandbox (same absolute path) and `hermes-sync` (python3 stdlib, no symlinks) copies files between it and `~/.hermes` every 5 s (log: `~/.hermes/logs/hermes-sync.log`; manual: `hermes-sync once|status|daemon`).
 
-Any [built-in service](https://docs.docker.com/ai/sandboxes/security/credentials/#built-in-services) (`anthropic`, `openai`, `google`, `groq`, `mistral`, `xai`, `aws`, …) works out of the box:
+- **Syncs:** `skills/**`, `memories/*.md`, `SOUL.md`, and `profiles/*/{skills/**, memories/*.md, SOUL.md}`.
+- **Never syncs:** `*.db`/`-wal`/`-shm`/`*.sqlite*`, `sessions/`, `logs/`, `cron/`, `.env`, `auth*.json`, `*.lock`, caches, and all `config.yaml` (per-sandbox banks/URLs).
+- **Merge:** 3-way per file against `~/.hermes/.sync-state.json` (last-synced sha256). One side changed → copy over (atomic, under a flock in the shared dir). Both changed → newer mtime wins; the loser is kept in `~/.hermes/sync-conflicts/`. Deletes propagate only for previously-synced files via `shared/.tombstones.json`; if the shared copy vanishes without a tombstone the local one is restored. First run is a union merge, nothing is deleted.
+- Test: `python3 tests/test_hermes_sync.py`.
 
-```sh
-sbx secret set -g anthropic   # ANTHROPIC_API_KEY
-sbx secret set -g openai      # OPENAI_API_KEY
-sbx secret set -g google      # GEMINI_API_KEY / GOOGLE_API_KEY
-```
+## Hindsight banks
 
-**Global vs sandbox-scoped.** `-g` secrets apply to every sandbox but only bind at sandbox creation — recreate to pick up a new one (`sbx rm secure-hermes && ./setup.sh`). Sandbox-scoped secrets take effect immediately, no recreation needed:
+Host Hindsight listens on `localhost:9077` (compose, data in volume `hindsight-data`). At sandbox start `hermes-bank-config` rewrites only `bank_id` / `bank_id_template` in `~/.hermes/hindsight/config.json` from `HINDSIGHT_BANK_PREFIX`: shared mode → `hermes` / `hermes-{profile}`; isolated → `hermes-<ts>` / `hermes-<ts>-{profile}`.
 
-```sh
-sbx secret set secure-hermes anthropic
-```
+## Host Hermes GUI
 
-**Adding a non-built-in provider** (OpenRouter, self-hosted endpoints, …) requires two changes:
-
-1. **Credential** — use [`sbx secret set-custom`](https://docs.docker.com/ai/sandboxes/security/credentials/#custom-secrets) for an ad-hoc binding, or declare the service in `sandbox/spec.yaml` under `credentials.sources` (see [Kits → Authenticate to external services](https://docs.docker.com/ai/sandboxes/customize/kits/#authenticate-to-external-services)).
-2. **Network** — add the provider's domain to `network.allowedDomains` in `sandbox/spec.yaml`.
-
-Recreate the sandbox after either change.
-
-**OAuth.** Run `hermes setup` inside the sandbox and pick Nous Portal.
+`--publish 18642` maps `127.0.0.1:18642` → sandbox `8642` (Hermes API server, `API_SERVER_*` env preset). Start `hermes gateway` inside the sandbox, then point the GUI at `http://127.0.0.1:18642`. Add later with `sbx ports <name> --publish 18642:8642`.
 
 ## Web Search Sanitization
 
@@ -95,7 +103,7 @@ docker compose logs -f sanitizer-proxy
 Web search has its own dedicated path through the sanitizer proxy (above). Everything else — package managers, code hosts, AI provider APIs, OAuth — leaves the sandbox via sbx's HTTP/HTTPS policy proxy, with three allowlist layers composed together:
 
 1. **Host baseline** — chosen on first `sbx` run. The default _Balanced_ baseline pre-allows package managers (npm, PyPI, crates.io, …), code hosts (GitHub, GitLab, …), and major AI APIs so common workflows just work. _Open_ allows everything; _Locked Down_ denies everything not explicitly allowed. Reset with `sbx policy reset`.
-2. **Kit additions** — `sandbox/spec.yaml` → `network.allowedDomains`, applied at sandbox creation. Currently covers the sanitizer proxy and install-time mirrors (Nous Portal, GitHub, PyPI, Debian) so setup works under any baseline.
+2. **Kit additions** — `permissions.network.allow` in `sandbox/kits/*/spec.yaml`, applied at sandbox creation (install mirrors in `hermes`, host ports in `route-*`).
 3. **Host overrides** — `sbx policy allow/deny network`, layered at runtime, machine- or sandbox-scoped.
 
 Deny always beats allow. Inspect the effective policy with `sbx policy ls`; tail allowed/blocked requests with `sbx policy log`.
@@ -103,22 +111,23 @@ Deny always beats allow. Inspect the effective policy with `sbx policy ls`; tail
 To allow a new host **permanently**, add it to the kit and recreate the sandbox:
 
 ```yaml
-# sandbox/spec.yaml
-network:
-  allowedDomains:
-    - 'example.com:443'
+# sandbox/kits/hermes/spec.yaml
+permissions:
+  network:
+    allow:
+      - 'example.com:443'
     - '*.example.com:443' # *.foo does NOT match apex foo — list both if you need both
 ```
 
 ```sh
-sbx rm secure-hermes && ./setup.sh
+sbx rm <name> && ./setup.sh create --name <name>
 ```
 
 To allow a new host **ad-hoc** (no recreation, scoped to this sandbox):
 
 ```sh
-sbx policy allow network secure-hermes example.com:443
-sbx policy deny  network secure-hermes telemetry.example.com
+sbx policy allow network <name> example.com:443
+sbx policy deny  network <name> telemetry.example.com
 ```
 
 Only HTTP/HTTPS go through the policy proxy. Raw TCP (e.g. SSH) can be allowed by IP:port (`sbx policy allow network -g 1.2.3.4:22`); UDP and ICMP are blocked at the kernel and cannot be unblocked.
@@ -126,7 +135,8 @@ Only HTTP/HTTPS go through the policy proxy. Raw TCP (e.g. SSH) can be allowed b
 ## Endpoints
 
 - Sanitizer health: <http://localhost:5050/health>
-- Firecrawl API: <http://localhost:3002>
+- Firecrawl API: <http://localhost:4002>
+- PasteGuard: <http://localhost:4000>, Hindsight: <http://localhost:9077>
 
 Port 5050 is used on the host because macOS AirPlay binds 5000.
 
@@ -134,13 +144,13 @@ Port 5050 is used on the host because macOS AirPlay binds 5000.
 
 ```sh
 docker compose down        # stop backend
-sbx rm secure-hermes       # destroy sandbox
+sbx rm <name>              # destroy sandbox
 docker compose down -v     # also drop backend volumes
 ```
 
 ## Troubleshooting
 
-- **`agent "hermes" not found`** — Hermes is not an sbx built-in. Use `./setup.sh` (or `sbx run --name secure-hermes --kit ./sandbox shell`).
+- **`agent "hermes" not found`** — Hermes is not an sbx built-in. Use `./setup.sh create`.
 - **Search returns 404** — rebuild the proxy: `docker compose up -d --build sanitizer-proxy`.
-- **Provider call returns 401** — set the host secret (`sbx secret set -g <provider>`) and recreate the sandbox.
+- **Provider call returns 401** — run `./setup.sh secrets` and recreate the sandbox.
 - **Weak/no search results** — set `SEARXNG_ENDPOINT` in `.env`; otherwise Firecrawl falls back to rate-limited Google scraping.

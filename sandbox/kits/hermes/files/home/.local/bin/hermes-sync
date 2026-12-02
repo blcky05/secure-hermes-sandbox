@@ -1,0 +1,319 @@
+#!/usr/bin/env python3
+"""hermes-sync: copy-based (never symlink) sync of Hermes skills/memories/SOUL
+between a sandbox's ~/.hermes and a shared host directory (python3 stdlib only).
+
+Usage: hermes-sync once | status | daemon
+
+Env:
+  HERMES_HOME            default ~/.hermes
+  HERMES_SYNC_DIR        shared directory (required)
+  HERMES_SYNC_INTERVAL   daemon poll seconds (default 5)
+  HERMES_SYNC_HOST       label used in conflict file names (default hostname)
+
+Per-file 3-way merge against a local manifest (HERMES_HOME/.sync-state.json,
+last-synced sha256 per path). See README for semantics.
+"""
+import fcntl
+import hashlib
+import json
+import logging
+import logging.handlers
+import os
+import shutil
+import socket
+import sys
+import time
+
+TOMBSTONES = ".tombstones.json"
+SHARED_LOCK = ".sync.lock"
+MANIFEST = ".sync-state.json"
+CONFLICT_DIR = "sync-conflicts"
+
+EXCLUDED_DIRS = {"sessions", "logs", "cron", "__pycache__", ".cache", "cache",
+                 "node_modules", ".git", CONFLICT_DIR, "checkpoints"}
+log = logging.getLogger("hermes-sync")
+
+
+def excluded(rel):
+    parts = rel.split("/")
+    if any(p in EXCLUDED_DIRS for p in parts[:-1]):
+        return True
+    name = parts[-1]
+    low = name.lower()
+    if low.endswith((".db", ".db-wal", ".db-shm", ".db-journal", ".lock", ".pyc", ".tmp")):
+        return True
+    if ".sqlite" in low or low == ".env" or low.startswith(".env."):
+        return True
+    if low.startswith("auth") and low.endswith(".json"):
+        return True
+    if name.startswith(".hermes-sync-") or name in (TOMBSTONES, SHARED_LOCK, MANIFEST):
+        return True
+    if ".conflict-" in name:
+        return True
+    return False
+
+
+def allowed(rel):
+    """Allowlist: skills/**, memories/*.md, SOUL.md and the same per profile."""
+    if excluded(rel):
+        return False
+    p = rel.split("/")
+
+    def core(q):
+        if q == ["SOUL.md"]:
+            return True
+        if len(q) >= 2 and q[0] == "skills":
+            return True
+        return len(q) == 2 and q[0] == "memories" and q[1].endswith(".md")
+
+    if core(p):
+        return True
+    return len(p) >= 3 and p[0] == "profiles" and core(p[2:])
+
+
+def walk(root):
+    out = {}
+    if not os.path.isdir(root):
+        return out
+    for dp, dns, fns in os.walk(root, followlinks=False):
+        dns[:] = [d for d in dns if d not in EXCLUDED_DIRS
+                  and not os.path.islink(os.path.join(dp, d))]
+        for fn in fns:
+            full = os.path.join(dp, fn)
+            if os.path.islink(full) or not os.path.isfile(full):
+                continue
+            rel = os.path.relpath(full, root).replace(os.sep, "/")
+            if allowed(rel):
+                out[rel] = full
+    return out
+
+
+def sha_bytes(b):
+    return hashlib.sha256(b).hexdigest()
+
+
+def read(path):
+    try:
+        with open(path, "rb") as f:
+            return f.read()
+    except OSError:
+        return None
+
+
+def atomic_write(dest, data, mode=None, mtime=None):
+    d = os.path.dirname(dest)
+    os.makedirs(d, exist_ok=True)
+    tmp = os.path.join(d, ".hermes-sync-%d.tmp" % os.getpid())
+    with open(tmp, "wb") as f:
+        f.write(data)
+        f.flush()
+        os.fsync(f.fileno())
+    if mode is not None:
+        os.chmod(tmp, mode)
+    if mtime is not None:
+        os.utime(tmp, (mtime, mtime))
+    os.replace(tmp, dest)
+
+
+def atomic_json(path, obj):
+    atomic_write(path, json.dumps(obj, indent=1, sort_keys=True).encode())
+
+
+def load_json(path, default):
+    try:
+        with open(path) as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return default
+
+
+def prune_empty(path, stop):
+    d = os.path.dirname(path)
+    stop = os.path.abspath(stop)
+    while os.path.abspath(d) != stop and os.path.abspath(d).startswith(stop):
+        try:
+            os.rmdir(d)
+        except OSError:
+            break
+        d = os.path.dirname(d)
+
+
+class Syncer:
+    def __init__(self, home, shared, host):
+        self.home, self.shared, self.host = home, shared, host
+
+    def reconcile(self, apply=True):
+        actions = []
+        manifest_path = os.path.join(self.home, MANIFEST)
+        manifest = load_json(manifest_path, {}).get("files", {})
+        tomb_path = os.path.join(self.shared, TOMBSTONES)
+        tombs = load_json(tomb_path, {})
+        local = walk(self.home)
+        shared = walk(self.shared)
+        newm, newt = dict(manifest), dict(tombs)
+        changed_t = False
+        for rel in sorted(set(local) | set(shared) | set(manifest)):
+            lp = local.get(rel)
+            sp = shared.get(rel)
+            lb = read(lp) if lp else None
+            sb = read(sp) if sp else None
+            L = sha_bytes(lb) if lb is not None else None
+            S = sha_bytes(sb) if sb is not None else None
+            M = manifest.get(rel)
+            ldst = os.path.join(self.home, rel)
+            sdst = os.path.join(self.shared, rel)
+
+            def push():
+                nonlocal changed_t
+                actions.append(("push", rel))
+                if apply:
+                    atomic_write(sdst, lb, mtime=os.stat(lp).st_mtime)
+                    newm[rel] = L
+                    if newt.pop(rel, None) is not None:
+                        changed_t = True
+
+            def pull():
+                actions.append(("pull", rel))
+                if apply:
+                    atomic_write(ldst, sb, mtime=os.stat(sp).st_mtime)
+                    newm[rel] = S
+
+            if L is None and S is None:
+                if M is not None:
+                    newm.pop(rel, None)
+                continue
+            if L == S:
+                newm[rel] = L
+                if rel in newt:
+                    newt.pop(rel)
+                    changed_t = True
+                continue
+            if S is None:  # local only
+                if M is None or rel not in tombs or L != M:
+                    push()  # new local file, shared lost it, or edit beats delete
+                else:
+                    actions.append(("delete-local", rel))
+                    if apply:
+                        os.unlink(lp)
+                        prune_empty(lp, self.home)
+                        newm.pop(rel, None)
+                continue
+            if L is None:  # shared only
+                if M is not None and S == M:
+                    actions.append(("delete-shared", rel))
+                    if apply:
+                        os.unlink(sp)
+                        prune_empty(sp, self.shared)
+                        newm.pop(rel, None)
+                        newt[rel] = {"ts": time.time(), "host": self.host, "sha": M}
+                        changed_t = True
+                else:
+                    pull()  # new shared file, or edit beats delete
+                continue
+            # both present and different
+            if M is not None and L == M:
+                pull()
+            elif M is not None and S == M:
+                push()
+            else:
+                lm, sm = os.stat(lp).st_mtime, os.stat(sp).st_mtime
+                actions.append(("conflict", rel))
+                if apply:
+                    stamp = time.strftime("%Y%m%d%H%M%S")
+                    loser = sb if lm >= sm else lb  # saved copy is the loser
+                    cname = "%s.conflict-%s-%s" % (rel.replace("/", "__"), self.host, stamp)
+                    atomic_write(os.path.join(self.home, CONFLICT_DIR, cname), loser)
+                    log.warning("conflict on %s: newer wins, loser saved to %s/%s",
+                                rel, CONFLICT_DIR, cname)
+                    if lm >= sm:
+                        push()
+                    else:
+                        pull()
+        if apply:
+            if changed_t:
+                atomic_json(tomb_path, newt)
+            if newm != manifest or not os.path.exists(manifest_path):
+                atomic_json(manifest_path, {"version": 1, "files": newm})
+        return actions
+
+    def run_locked(self, apply=True):
+        os.makedirs(self.shared, exist_ok=True)
+        with open(os.path.join(self.shared, SHARED_LOCK), "a+") as lf:
+            fcntl.flock(lf, fcntl.LOCK_EX)
+            try:
+                return self.reconcile(apply)
+            finally:
+                fcntl.flock(lf, fcntl.LOCK_UN)
+
+
+def cfg():
+    home = os.environ.get("HERMES_HOME") or os.path.expanduser("~/.hermes")
+    shared = os.environ.get("HERMES_SYNC_DIR")
+    if not shared:
+        sys.exit("HERMES_SYNC_DIR is not set")
+    host = os.environ.get("HERMES_SYNC_HOST") or socket.gethostname()
+    return os.path.abspath(home), os.path.abspath(shared), host
+
+
+def daemon(home, shared, host):
+    lockpath = os.path.join(os.path.dirname(home) or "/", ".hermes-sync.pid")
+    if os.environ.get("HERMES_SYNC_PIDFILE"):
+        lockpath = os.environ["HERMES_SYNC_PIDFILE"]
+    lf = open(lockpath, "a+")
+    try:
+        fcntl.flock(lf, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        print("hermes-sync daemon already running", file=sys.stderr)
+        return 0
+    lf.seek(0)
+    lf.truncate()
+    lf.write(str(os.getpid()))
+    lf.flush()
+    interval = float(os.environ.get("HERMES_SYNC_INTERVAL", "5"))
+    logging.basicConfig(level=logging.INFO, stream=sys.stderr,
+                        format="%(asctime)s %(levelname)s %(message)s")
+    while not os.path.isdir(home):
+        time.sleep(interval)
+    logdir = os.path.join(home, "logs")
+    os.makedirs(logdir, exist_ok=True)
+    fh = logging.handlers.RotatingFileHandler(
+        os.path.join(logdir, "hermes-sync.log"), maxBytes=1 << 20, backupCount=2)
+    fh.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(message)s"))
+    log.addHandler(fh)
+    log.info("daemon start home=%s shared=%s interval=%ss", home, shared, interval)
+    s = Syncer(home, shared, host)
+    while True:
+        try:
+            if os.path.isdir(home):
+                acts = s.run_locked(True)
+                if acts:
+                    log.info("synced: %s", ", ".join("%s:%s" % a for a in acts))
+        except Exception:  # keep running
+            log.exception("sync cycle failed")
+        time.sleep(interval)
+
+
+def main(argv):
+    cmd = argv[1] if len(argv) > 1 else "once"
+    home, shared, host = cfg()
+    if cmd == "daemon":
+        return daemon(home, shared, host)
+    logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
+    s = Syncer(home, shared, host)
+    if cmd == "once":
+        for a in s.run_locked(True):
+            print("%s %s" % a)
+        return 0
+    if cmd == "status":
+        m = load_json(os.path.join(home, MANIFEST), {}).get("files", {})
+        pend = s.reconcile(apply=False) if os.path.isdir(shared) else []
+        print("home=%s\nshared=%s\ntracked=%d pending=%d" % (home, shared, len(m), len(pend)))
+        for a in pend:
+            print("  %s %s" % a)
+        return 0
+    print(__doc__)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

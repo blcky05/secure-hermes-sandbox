@@ -1,0 +1,31 @@
+schemaVersion: "2"
+kind: mixin
+name: sync
+displayName: Hermes shared sync
+description: >-
+  Starts the hermes-sync daemon (copy-based sync of skills/memories/SOUL with a
+  shared host directory mounted as an extra rw workspace). Requires the hermes kit.
+
+args:
+  HERMES_SYNC_DIR:
+    required: true
+    description: Absolute in-sandbox path of the shared dir (same as host path; passed as extra workspace).
+  HERMES_SYNC_INTERVAL:
+    default: "5"
+    pattern: '[0-9]+'
+    description: Poll interval in seconds.
+
+environment:
+  variables:
+    HERMES_SYNC_DIR: ${{ kit.args.HERMES_SYNC_DIR }}
+    HERMES_SYNC_INTERVAL: ${{ kit.args.HERMES_SYNC_INTERVAL }}
+
+setup:
+  startup:
+    - description: Launch hermes-sync daemon (single instance, waits for ~/.hermes)
+      user: "1000"
+      background: true
+      command:
+        - sh
+        - -c
+        - exec python3 "$HOME/.local/bin/hermes-sync" daemon >>/tmp/hermes-sync.boot.log 2>&1

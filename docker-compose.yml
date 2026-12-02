@@ -13,6 +13,10 @@ services:
     container_name: hindsight
     networks:
       - secure-search-net
+    ports:
+      - "9077:8888"   # Hindsight API (default API port 8888); used by sandboxes via host.docker.internal:9077
+    volumes:
+      - hindsight-data:/home/hindsight/.pg0   # embedded Postgres data (banks/memories)
     depends_on:
       - pasteguard
     environment:
@@ -24,6 +28,7 @@ services:
     container_name: secure-hermes-pasteguard
     networks:
       - secure-search-net
+      - gateway-egress  # allows routing LLM traffic to the corporate AI gateway proxy
     environment:
       # Provider endpoints (these are the env names referenced in the Pasteguard config)
       OPENAI_PROVIDER_URL: ${OPENAI_PROVIDER_URL:-https://openrouter.ai/api/v1}
@@ -44,7 +49,7 @@ services:
       - ./pasteguard/config.yaml:/pasteguard/config.yaml:ro
       - ./pasteguard/data:/data  # for sqlite DB and logs (matches logging.database path)
     ports:
-      - "3100:3000"   # PasteGuard proxy
+      - "4000:3000"   # PasteGuard proxy (port 3100 has a Docker Desktop forwarding bug)
       - "5001:5002"   # Presidio analyzer (internal, exposed for host access and sanitizer-proxy)
     healthcheck:
       test: ["CMD", "curl", "-fsS", "http://localhost:3000/health"]
@@ -146,7 +151,7 @@ services:
       firecrawl-postgres:
         condition: service_started
     ports:
-      - "3002:3002"
+      - "4002:3002"  # Firecrawl (port 3002 has a Docker Desktop forwarding bug)
     ulimits:
       nofile:
         soft: 65535
@@ -179,7 +184,13 @@ services:
       start_period: 10s
     logging: *default-logging
 
+volumes:
+  hindsight-data:
+
 networks:
   secure-search-net:
     name: secure-search-net
     driver: bridge
+  gateway-egress:
+    name: proxy_gateway-egress
+    external: true  # created by the proxy/ai-gateway stack
