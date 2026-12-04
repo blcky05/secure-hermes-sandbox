@@ -173,6 +173,8 @@ cmd_stack() {
   else
     warn "refresh-corp-ca.sh failed — proceeding without updated CA bundle."
   fi
+  [ -n "${HINDSIGHT_API_LLM_API_KEY:-}" ] \
+    || abort "HINDSIGHT_API_LLM_API_KEY is not set. Export your OpenRouter key first: export HINDSIGHT_API_LLM_API_KEY=..."
   "${DC[@]}" up --build -d
   poll_url "http://localhost:5050/health" 60 "sanitizer-proxy" \
     || { "${DC[@]}" logs --tail 50 sanitizer-proxy || true; abort "sanitizer-proxy never became healthy."; }
@@ -270,11 +272,11 @@ cmd_create() {
   fi
   extra_paths+=("${user_mounts[@]}")
 
-  info "Validating kits..."
-  sbx kit validate "$KITS_DIR/hermes" --kit-arg "hermes.HERMES_API_PORT=$api_port" --kit-arg "hermes.HINDSIGHT_BANK_PREFIX=$bank" >/dev/null || abort "kit hermes invalid"
-  sbx kit validate "$KITS_DIR/route-$route" >/dev/null || abort "kit route-$route invalid"
+  info "Validating kits (v3 source kits: built + inspected; 'sbx kit validate' does not accept them)..."
+  sbx kit inspect "$KITS_DIR/hermes" --kit-arg "hermes.HERMES_API_PORT=$api_port" --kit-arg "hermes.HINDSIGHT_BANK_PREFIX=$bank" >/dev/null || abort "kit hermes invalid (is Docker Buildx usable? see README 'Kits')"
+  sbx kit inspect "$KITS_DIR/route-$route" >/dev/null || abort "kit route-$route invalid"
   if [ "$sync" -eq 1 ]; then
-    sbx kit validate "$KITS_DIR/sync" --kit-arg "sync.HERMES_SYNC_DIR=$shared_dir" --kit-arg "sync.HERMES_SYNC_INTERVAL=$interval" >/dev/null || abort "kit sync invalid"
+    sbx kit inspect "$KITS_DIR/sync" --kit-arg "sync.HERMES_SYNC_DIR=$shared_dir" --kit-arg "sync.HERMES_SYNC_INTERVAL=$interval" >/dev/null || abort "kit sync invalid"
   fi
   ok "Kits valid"
 

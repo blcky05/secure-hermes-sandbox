@@ -1,0 +1,47 @@
+# syntax=docker/sandbox-kit:3
+# LLM traffic via PasteGuard (host :4000), web via sanitizer (host :5050),
+# memory via Hindsight (host :9077). Only those host ports are allowed.
+# PasteGuard forwards the client Authorization header upstream, so the
+# proxy-managed OpenRouter key is injected for host.docker.internal.
+schemaVersion: "3"
+kind: mixin
+displayName: Hermes route - privacy
+description: >-
+  LLM traffic via PasteGuard (host :4000), web via sanitizer (host :5050),
+  memory via Hindsight (host :9077). Only those host ports are allowed.
+  PasteGuard forwards the client Authorization header upstream, so the
+  proxy-managed OpenRouter key is injected for host.docker.internal.
+
+capabilities:
+  # Inject domains must appear verbatim in the phase's allow list, hence the
+  # unported `host.docker.internal` entry alongside the pinned ports.
+  - type: com.docker.sandbox/network-policy@1
+    config:
+      runtime:
+        allow:
+          - host.docker.internal
+          - host.docker.internal:4000
+          - host.docker.internal:5050
+          - host.docker.internal:9077
+          - host.docker.internal:3100
+          - localhost:4000
+          - localhost:5050
+          - localhost:9077
+          - localhost:3100
+          - 127.0.0.1:4000
+          - 127.0.0.1:5050
+          - 127.0.0.1:9077
+          - 127.0.0.1:3100
+
+  - type: com.docker.sandbox/credential@1
+    optional: true   # v2 default: not required
+    description: OpenRouter key, forwarded by PasteGuard as Authorization.
+    config:
+      service: openrouter-privacy
+      phase: runtime
+      apiKey:
+        name: OPENROUTER_API_KEY
+        proxyManaged: true
+        inject:
+          - {domain: host.docker.internal, header: Authorization, format: "Bearer %s"}
+# Environment (base URLs) lives in route-privacy.dockerfile as image ENV.

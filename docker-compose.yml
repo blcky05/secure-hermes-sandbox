@@ -18,9 +18,13 @@ services:
     volumes:
       - hindsight-data:/home/hindsight/.pg0   # embedded Postgres data (banks/memories)
     depends_on:
-      - pasteguard
+      pasteguard:
+        condition: service_healthy
     environment:
       HINDSIGHT_API_LLM_PROVIDER: openai
+      # OpenRouter key, forwarded by PasteGuard as the Authorization header.
+      # Export it in the host shell (never put it in .env / git).
+      HINDSIGHT_API_LLM_API_KEY: ${HINDSIGHT_API_LLM_API_KEY:?export HINDSIGHT_API_LLM_API_KEY (OpenRouter key) before starting the stack}
       HINDSIGHT_API_LLM_MODEL: qwen/qwen3.5-9b
       HINDSIGHT_API_LLM_BASE_URL: http://pasteguard:3000/openai/v1
   pasteguard:
@@ -28,7 +32,6 @@ services:
     container_name: secure-hermes-pasteguard
     networks:
       - secure-search-net
-      - gateway-egress  # allows routing LLM traffic to the corporate AI gateway proxy
     environment:
       # Provider endpoints (these are the env names referenced in the Pasteguard config)
       OPENAI_PROVIDER_URL: ${OPENAI_PROVIDER_URL:-https://openrouter.ai/api/v1}
@@ -191,6 +194,3 @@ networks:
   secure-search-net:
     name: secure-search-net
     driver: bridge
-  gateway-egress:
-    name: proxy_gateway-egress
-    external: true  # created by the proxy/ai-gateway stack

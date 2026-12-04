@@ -1,0 +1,22 @@
+# syntax=docker/sandbox-kit:3
+# LLM calls go straight to OpenRouter (no PII masking). Hindsight still via
+# host :9077. Web search is not routed (no sanitizer).
+schemaVersion: "3"
+kind: mixin
+displayName: Hermes route - direct
+description: >-
+  LLM calls go straight to OpenRouter (no PII masking). Hindsight still via
+  host :9077. Web search is not routed (no sanitizer).
+
+capabilities:
+  - type: com.docker.sandbox/network-policy@1
+    config:
+      runtime:
+        allow:
+          - openrouter.ai:443
+          - host.docker.internal:9077
+
+# No credential capability: the built-in `shell` agent already declares the
+# `openrouter` service credential (injected for openrouter.ai); redeclaring it
+# makes sbx fail with "credential for service openrouter defined in both".
+# Environment (base URLs) lives in route-direct.dockerfile as image ENV.

@@ -46,7 +46,7 @@ The workspace defaults to `~/secure-hermes-workspace/` (override with `--workspa
 
 Other flags: `--shared-dir DIR` (default `~/.local/share/secure-hermes/shared`), `--publish HOSTPORT`, `--api-port` (sandbox-side Hermes API port, default 8642), `--sync-interval S`, `--skip-secret-check`, `--mount PATH` / `--mount-ro PATH` (repeatable extra host directories, read-write / read-only, mounted at the same path; `/` and `$HOME` are refused read-write), `--dry-run` (print the `sbx run` command only). Privacy mode checks the host stack (ports 4000/5050/9077) and offers `./setup.sh stack` to start it.
 
-Kits live in `sandbox/kits/`: `hermes` (install, static files, tools, API port), `route-privacy`, `route-direct` (base URLs, network allow-list, credential), `sync` (daemon). Privacy mode only allows `host.docker.internal` ports 4000/5050/9077 (plus install domains from `hermes`).
+Kits live in `sandbox/kits/<kit>/<kit>.yaml` as Docker Sandboxes **kit spec v3 mixins** (`# syntax=docker/sandbox-kit:3`, `kind: mixin`, capabilities such as `network-policy@1`/`credential@1`/`port@1`/`lifecycle@1`, plus a companion `<kit>.dockerfile` overlay for files and image `ENV`). They are built on demand by `sbx` through Docker Buildx, so a working `docker buildx` is required (set `SBX_KIT_BUILDER=sandbox` or `BUILDX_BUILDER=<docker-container builder>` if your default builder cannot export OCI). Validate with `sbx kit inspect sandbox/kits/hermes` (`sbx kit validate` does not accept v3 source kits). Kits: `hermes` (install, static files, tools, API port), `route-privacy`, `route-direct` (base URLs, network allow-list, credential), `sync` (daemon). Privacy mode only allows `host.docker.internal` ports 4000/5050/9077 (plus install domains from `hermes`).
 
 ## Secrets
 
@@ -103,7 +103,7 @@ docker compose logs -f sanitizer-proxy
 Web search has its own dedicated path through the sanitizer proxy (above). Everything else — package managers, code hosts, AI provider APIs, OAuth — leaves the sandbox via sbx's HTTP/HTTPS policy proxy, with three allowlist layers composed together:
 
 1. **Host baseline** — chosen on first `sbx` run. The default _Balanced_ baseline pre-allows package managers (npm, PyPI, crates.io, …), code hosts (GitHub, GitLab, …), and major AI APIs so common workflows just work. _Open_ allows everything; _Locked Down_ denies everything not explicitly allowed. Reset with `sbx policy reset`.
-2. **Kit additions** — `permissions.network.allow` in `sandbox/kits/*/spec.yaml`, applied at sandbox creation (install mirrors in `hermes`, host ports in `route-*`).
+2. **Kit additions** — the `com.docker.sandbox/network-policy@1` capability (`install.allow` / `runtime.allow`) in `sandbox/kits/<kit>/<kit>.yaml`, applied at sandbox creation (install mirrors in `hermes`, host ports in `route-*`).
 3. **Host overrides** — `sbx policy allow/deny network`, layered at runtime, machine- or sandbox-scoped.
 
 Deny always beats allow. Inspect the effective policy with `sbx policy ls`; tail allowed/blocked requests with `sbx policy log`.
@@ -111,12 +111,14 @@ Deny always beats allow. Inspect the effective policy with `sbx policy ls`; tail
 To allow a new host **permanently**, add it to the kit and recreate the sandbox:
 
 ```yaml
-# sandbox/kits/hermes/spec.yaml
-permissions:
-  network:
-    allow:
-      - 'example.com:443'
-    - '*.example.com:443' # *.foo does NOT match apex foo — list both if you need both
+# sandbox/kits/hermes/hermes.yaml
+capabilities:
+  - type: com.docker.sandbox/network-policy@1
+    config:
+      runtime:            # and/or `install:` for hosts reached by install hooks
+        allow:
+          - 'example.com:443'
+          - '*.example.com:443' # *.foo does NOT match apex foo — list both if you need both
 ```
 
 ```sh

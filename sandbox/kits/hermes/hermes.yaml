@@ -1,0 +1,104 @@
+# syntax=docker/sandbox-kit:3
+# Hermes (base) as a v3 MIXIN. Installs Hermes Agent + tirith at sandbox
+# create, ships static config and the hermes-sync / hermes-bank-config
+# tools (as an image overlay, see hermes.dockerfile), and declares the Hermes
+# API port. Compose with exactly one of route-privacy / route-direct (LLM +
+# web routing, credential) and optionally `sync`.
+schemaVersion: "3"
+kind: mixin
+displayName: Hermes (base)
+description: >-
+  Installs Hermes Agent + tirith, ships static config and the hermes-sync /
+  hermes-bank-config tools, and declares the Hermes API port. Compose with
+  exactly one of route-privacy / route-direct (LLM + web routing, credential)
+  and optionally `sync`.
+
+args:
+  HERMES_API_PORT:
+    default: "8642"
+    pattern: '[0-9]{2,5}'
+    description: Hermes gateway API-server port inside the sandbox (publish with -p HOST:PORT).
+    # Hermes gateway API server (OpenAI-compatible) so a host Hermes GUI can connect.
+    env: API_SERVER_PORT
+  HINDSIGHT_BANK_PREFIX:
+    default: hermes
+    pattern: '[A-Za-z0-9][A-Za-z0-9_-]*'
+    description: Hindsight bank id; profiles use <prefix>-{profile}.
+    env: HINDSIGHT_BANK_PREFIX
+
+capabilities:
+  - type: com.docker.sandbox/port@1
+    config:
+      container: ${{ kit.args.HERMES_API_PORT }}
+      transport: tcp
+      name: hermes-api
+
+  # v2 had one flat allow list. Hosts are listed in BOTH phases: the install
+  # hooks below reach the GitHub/astral/PyPI/Debian hosts, and Hermes
+  # itself (updates, tool installs, Hindsight) uses the same set at run time.
+  - type: com.docker.sandbox/network-policy@1
+    config:
+      install: &net
+        allow:
+          - host.docker.internal:9077   # Hindsight API (host compose stack)
+          - raw.githubusercontent.com:443
+          - github.com:443
+          - codeload.github.com:443
+          - objects.githubusercontent.com:443
+          - release-assets.githubusercontent.com:443   # GitHub release-asset redirects (uv download)
+          - hermes-assets.nousresearch.com:443         # Hermes installer's uv mirror fallback
+          - api.github.com:443
+          - astral.sh:443
+          - releases.astral.sh:443
+          - pypi.org:443
+          - files.pythonhosted.org:443
+          - deb.debian.org:80
+          - security.debian.org:80
+          - portal.nousresearch.com:443
+          - inference-api.nousresearch.com:443
+          - _http._tcp.gateway.docker.internal
+          - dhi.io:80
+          - nousresearch.github.io:443
+          - cdn.playwright.dev:443
+      runtime: *net
+
+  - type: com.docker.sandbox/lifecycle@1
+    config:
+      install:
+        # Hook environments are deny-by-default in v3 (v2 handed hooks the
+        # whole env), so the proxy / CA variables curl and uv need to reach
+        # the network through the sandbox proxy are declared explicitly.
+        - description: Ensure python3 (needed by hermes-sync)
+          user: "0"
+          env: &netenv [HTTP_PROXY, HTTPS_PROXY, http_proxy, https_proxy, NO_PROXY, no_proxy, SSL_CERT_FILE, REQUESTS_CA_BUNDLE, NODE_EXTRA_CA_CERTS, NODE_USE_ENV_PROXY]
+          command: |
+            command -v python3 >/dev/null 2>&1 || { apt-get update && apt-get install -y --no-install-recommends python3; }
+        - description: Pre-install uv from astral.sh
+          user: "1000"
+          env: *netenv
+          command: |
+            command -v uv >/dev/null 2>&1 || [ -x "$HOME/.local/bin/uv" ] || curl -fsSL https://astral.sh/uv/install.sh | sh
+        - description: Install NousResearch Hermes Agent
+          user: "1000"
+          env: *netenv
+          command: |
+            export PATH="$HOME/.local/bin:$PATH"
+            command -v hermes >/dev/null 2>&1 || curl -fsSL https://raw.githubusercontent.com/NousResearch/hermes-agent/main/scripts/install.sh | bash
+        - description: Install tirith and hook it into bash
+          user: "1000"
+          env: *netenv
+          command: |
+            export PATH="$HOME/.local/bin:$PATH"
+            command -v tirith >/dev/null 2>&1 || curl -fsSL https://raw.githubusercontent.com/sheeki03/tirith/main/scripts/install.sh | bash
+            grep -q 'tirith init' ~/.bashrc 2>/dev/null || echo 'command -v tirith >/dev/null 2>&1 && eval "$(tirith init)"' >> ~/.bashrc
+      startup:
+        - description: Restore exec bit on ~/.local/bin tools and template Hindsight banks
+          user: "1000"
+          env: [HINDSIGHT_BANK_PREFIX]
+          command:
+            - sh
+            - -c
+            - |
+              chmod a+x "$HOME/.local/bin/hermes-sync" "$HOME/.local/bin/hermes-bank-config" 2>/dev/null
+              "$HOME/.local/bin/hermes-bank-config" || true
+              exit 0
