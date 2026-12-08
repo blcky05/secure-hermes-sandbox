@@ -223,6 +223,68 @@ for (const version of ["v1", "v2"] as const) {
   }
 }
 
+// LLM route: Hermes -> here (injects the host-held key) -> PasteGuard (masking) -> OpenRouter.
+// No Presidio here; PasteGuard masks. Incoming auth headers are dropped so the
+// sandbox placeholder key never reaches PasteGuard (which prefers client headers).
+const openrouterApiKey = (process.env.OPENROUTER_API_KEY ?? "").trim();
+const llmTimeoutMs = Number(process.env.LLM_TIMEOUT_SECONDS ?? "600") * 1000;
+const llmDroppedHeaders = new Set([
+  ...hopByHopHeaders,
+  "api-key",
+  "x-api-key",
+  "cookie",
+  "accept-encoding",
+]);
+
+async function proxyLlm(request: Request): Promise<Response> {
+  if (!openrouterApiKey) {
+    return Response.json(
+      { error: "openrouter_key_missing", detail: "OPENROUTER_API_KEY is not set on the sanitizer-proxy" },
+      { status: 503 },
+    );
+  }
+  const source = new URL(request.url);
+  const headers = new Headers();
+  for (const [key, value] of request.headers.entries()) {
+    if (!llmDroppedHeaders.has(key.toLowerCase())) {
+      headers.set(key, value);
+    }
+  }
+  headers.set("Authorization", `Bearer ${openrouterApiKey}`);
+
+  const init: RequestInit & { duplex?: "half" } = {
+    method: request.method,
+    headers,
+    signal: AbortSignal.timeout(llmTimeoutMs),
+  };
+  if (!["GET", "HEAD"].includes(request.method) && request.body) {
+    init.body = request.body;
+    init.duplex = "half";
+  }
+
+  try {
+    const upstream = await fetch(`${pasteguardUrl}${source.pathname}${source.search}`, init);
+    const outHeaders = new Headers();
+    for (const name of ["content-type", "cache-control"]) {
+      const value = upstream.headers.get(name);
+      if (value) outHeaders.set(name, value);
+    }
+    return new Response(request.method === "HEAD" ? null : upstream.body, {
+      status: upstream.status,
+      headers: outHeaders,
+    });
+  } catch (error) {
+    if (isAbortError(error)) {
+      console.error("PasteGuard timed out on %s %s", request.method, source.pathname);
+      return Response.json({ error: "pasteguard_timeout" }, { status: 504 });
+    }
+    console.error("PasteGuard request failed on %s %s: %s", request.method, source.pathname, String(error));
+    return Response.json({ error: "pasteguard_unavailable" }, { status: 502 });
+  }
+}
+
+app.all("/openai/*", (c) => proxyLlm(c.req.raw));
+
 app.all("/v1/*", (c) => forward(c.req.raw, new URL(c.req.url).pathname));
 app.all("/v2/*", (c) => forward(c.req.raw, new URL(c.req.url).pathname));
 

@@ -3,16 +3,19 @@
 Run [NousResearch Hermes Agent](https://github.com/NousResearch/hermes-agent) inside a [Docker Sandbox](https://docs.docker.com/ai/sandboxes/) (`sbx`) microVM, with web access forced through a local sanitizer that strips PII with [Microsoft Presidio](https://microsoft.github.io/presidio/) before forwarding to [self-hosted Firecrawl](https://github.com/firecrawl/firecrawl/blob/main/SELF_HOST.md).
 
 ```
-Hermes (sbx microVM)
-  │  FIRECRAWL_API_URL = http://host.docker.internal:5050
-  ▼
-sanitizer-proxy  (Presidio analyze + anonymize)
+Hermes (sbx microVM, placeholder key only)
+  ├─ LLM: http://host.docker.internal:5050/openai/v1
+  │     ▼
+  │   sanitizer-proxy  (drops client auth, injects host-held OPENROUTER_API_KEY)
+  │     ▼
+  │   PasteGuard :3000 (PII/secret masking) ──▶ OpenRouter
   │
-  ▼
-Firecrawl
+  └─ Web: FIRECRAWL_API_URL = http://host.docker.internal:5050
+        ▼
+      sanitizer-proxy  (Presidio analyze + anonymize) ──▶ Firecrawl
 ```
 
-LLM credentials stay on the host (sbx credential proxy); LLM calls optionally pass through PasteGuard.
+LLM credentials stay on the host: the privacy route's key is held by the sanitizer-proxy and PasteGuard on the host (from `.env`) and the VM never sees it; the direct route uses the sbx `openrouter` secret.
 
 ## Prerequisites
 
@@ -27,7 +30,9 @@ LLM credentials stay on the host (sbx credential proxy); LLM calls optionally pa
 ## Quick Start
 
 ```sh
-./setup.sh secrets        # once: register the OpenRouter key with sbx (prompted, never on disk)
+cp .env.example .env      # then set OPENROUTER_API_KEY in .env (the one secret location)
+./setup.sh stack          # start PasteGuard/Presidio/Firecrawl/sanitizer/Hindsight
+./setup.sh secrets        # only needed for --direct: loads the key from .env into sbx
 ./setup.sh                # = create --sync --privacy
 ```
 
@@ -39,26 +44,30 @@ The workspace defaults to `~/secure-hermes-workspace/` (override with `--workspa
 
 | Flags | Kits | LLM route | Hindsight banks | Shared skills/memories |
 | --- | --- | --- | --- | --- |
-| `--sync --privacy` (default) | hermes + route-privacy + sync | PasteGuard `:4000` (web via sanitizer `:5050`) | `hermes`, `hermes-{profile}` | yes |
+| `--sync --privacy` (default) | hermes + route-privacy + sync | sanitizer `:5050/openai` → PasteGuard → OpenRouter (web via sanitizer `:5050`) | `hermes`, `hermes-{profile}` | yes |
 | `--sync --direct` | hermes + route-direct + sync | `openrouter.ai` directly | shared, as above | yes |
 | `--no-sync --privacy` | hermes + route-privacy | PasteGuard | `hermes-<ts>`, `hermes-<ts>-{profile}` | no |
 | `--no-sync --direct` | hermes + route-direct | direct | isolated, as above | no |
 
 Other flags: `--shared-dir DIR` (default `~/.local/share/secure-hermes/shared`), `--publish HOSTPORT`, `--api-port` (sandbox-side Hermes API port, default 8642), `--sync-interval S`, `--skip-secret-check`, `--mount PATH` / `--mount-ro PATH` (repeatable extra host directories, read-write / read-only, mounted at the same path; `/` and `$HOME` are refused read-write), `--dry-run` (print the `sbx run` command only). Privacy mode checks the host stack (ports 4000/5050/9077) and offers `./setup.sh stack` to start it.
 
-Kits live in `sandbox/kits/<kit>/<kit>.yaml` as Docker Sandboxes **kit spec v3 mixins** (`# syntax=docker/sandbox-kit:3`, `kind: mixin`, capabilities such as `network-policy@1`/`credential@1`/`port@1`/`lifecycle@1`, plus a companion `<kit>.dockerfile` overlay for files and image `ENV`). They are built on demand by `sbx` through Docker Buildx, so a working `docker buildx` is required (set `SBX_KIT_BUILDER=sandbox` or `BUILDX_BUILDER=<docker-container builder>` if your default builder cannot export OCI). Validate with `sbx kit inspect sandbox/kits/hermes` (`sbx kit validate` does not accept v3 source kits). Kits: `hermes` (install, static files, tools, API port), `route-privacy`, `route-direct` (base URLs, network allow-list, credential), `sync` (daemon). Privacy mode only allows `host.docker.internal` ports 4000/5050/9077 (plus install domains from `hermes`).
+Kits live in `sandbox/kits/<kit>/<kit>.yaml` as Docker Sandboxes **kit spec v3 mixins** (`# syntax=docker/sandbox-kit:3`, `kind: mixin`, capabilities such as `network-policy@1`/`credential@1`/`port@1`/`lifecycle@1`, plus a companion `<kit>.dockerfile` overlay for files and image `ENV`). They are built on demand by `sbx` through Docker Buildx, so a working `docker buildx` is required (set `SBX_KIT_BUILDER=sandbox` or `BUILDX_BUILDER=<docker-container builder>` if your default builder cannot export OCI). Validate with `sbx kit inspect sandbox/kits/hermes` (`sbx kit validate` does not accept v3 source kits). Kits: `hermes` (install, static files, tools, API port), `route-privacy`, `route-direct` (base URLs, network allow-list, credential), `sync` (daemon). Privacy mode only allows `host.docker.internal` ports 4000/5050/9077 (plus install domains from `hermes`); Hermes itself only uses 5050 (LLM + web) and 9077 (Hindsight).
 
 ## Secrets
 
-The OpenRouter key is an sbx `openrouter` service secret (proxy-managed; the VM only sees a placeholder). No key file is read or written by this repo.
+Single location: `OPENROUTER_API_KEY` in the repo-root `.env` (gitignored). **Do not mount this repo directory into a sandbox.**
+
+- **Privacy route:** the key is read by compose and held by the sanitizer-proxy (injected on `/openai/*`), PasteGuard (fallback) and Hindsight, all on the host; the VM never sees it. Hermes only has a placeholder `OPENROUTER_API_KEY`, which the sanitizer-proxy drops. This is needed because PasteGuard prefers a client-supplied `Authorization` header over its configured `api_key`, and sbx cannot inject into plain HTTP. Hindsight calls PasteGuard (`:4000`, internal) directly with the real key.
+- **Direct route:** the built-in sbx `openrouter` secret, loaded from `.env` by `./setup.sh secrets` (runs `sbx secret set openrouter --command scripts/print-env-key.sh OPENROUTER_API_KEY`). Direct mode has no sanitizer and Hermes talks to Firecrawl on `:4002` directly (intentional).
+- `HINDSIGHT_API_EMBEDDINGS_OPENAI_API_KEY` in `.env` is optional; empty means Hindsight uses its local embedding model.
 
 ```sh
-./setup.sh secrets                        # global (applies to sandboxes created afterwards)
+./setup.sh secrets                        # from .env (global)
 ./setup.sh secrets --sandbox NAME         # scoped to one sandbox
-./setup.sh secrets --ref 'op://…' | --command 'cmd'   # dynamic source instead of a pasted value
+./setup.sh secrets --ref 'op://…' | --command 'cmd'   # override the source
 ```
 
-`create` fails with instructions if no `openrouter` secret is listed by `sbx secret ls` (use `--skip-secret-check` when relying on a sandbox-scoped one). In privacy mode the key is injected for `host.docker.internal` and PasteGuard forwards the `Authorization` header to OpenRouter. OAuth alternative: `hermes setup` → Nous Portal.
+`create --direct` fails if no `openrouter` secret is listed by `sbx secret ls`; `create --privacy` only warns if `.env` lacks the key. Kits declaring `credential@1` need a one-time interactive binding approval (none of the shipped kits do). OAuth alternative: `hermes setup` → Nous Portal.
 
 ## Shared skills & memories (`--sync`)
 
@@ -132,6 +141,8 @@ sbx policy allow network <name> example.com:443
 sbx policy deny  network <name> telemetry.example.com
 ```
 
+sbx maps `host.docker.internal` to `localhost`, so every host port needs both `host.docker.internal:PORT` and `localhost:PORT` allow entries (the kits include `127.0.0.1` too). sbx only rewrites headers on traffic it MITMs (HTTPS); plain HTTP to host services is never rewritten, which is why the key is held on the host.
+
 Only HTTP/HTTPS go through the policy proxy. Raw TCP (e.g. SSH) can be allowed by IP:port (`sbx policy allow network -g 1.2.3.4:22`); UDP and ICMP are blocked at the kernel and cannot be unblocked.
 
 ## Endpoints
@@ -154,5 +165,6 @@ docker compose down -v     # also drop backend volumes
 
 - **`agent "hermes" not found`** — Hermes is not an sbx built-in. Use `./setup.sh create`.
 - **Search returns 404** — rebuild the proxy: `docker compose up -d --build sanitizer-proxy`.
-- **Provider call returns 401** — run `./setup.sh secrets` and recreate the sandbox.
+- **Provider call returns 401** — privacy: check `OPENROUTER_API_KEY` in `.env` and restart the stack (`docker compose up -d --build sanitizer-proxy`); a 503 `openrouter_key_missing` from `:5050/openai` means the proxy has no key. Direct: run `./setup.sh secrets` and recreate the sandbox.
+- **PasteGuard points at an old gateway** — remove a stale `OPENAI_PROVIDER_URL` from `.env`.
 - **Weak/no search results** — set `SEARXNG_ENDPOINT` in `.env`; otherwise Firecrawl falls back to rate-limited Google scraping.

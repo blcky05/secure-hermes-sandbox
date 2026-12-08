@@ -20,7 +20,8 @@ providers:
   # The proxy forwards your client's Authorization header
   openai:
     base_url: ${OPENAI_PROVIDER_URL:-https://openrouter.ai/api/v1}
-    # api_key: ${OPENAI_API_KEY}  # Optional fallback if client doesn't send auth header
+    # Defense-in-depth fallback only: PasteGuard keeps a client Authorization header if one is sent.
+    api_key: ${OPENAI_API_KEY}
 
   # Anthropic endpoint (optional)
   # Enable to use /anthropic/v1/messages endpoint

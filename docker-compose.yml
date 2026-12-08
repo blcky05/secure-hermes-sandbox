@@ -22,9 +22,10 @@ services:
         condition: service_healthy
     environment:
       HINDSIGHT_API_LLM_PROVIDER: openai
-      # OpenRouter key, forwarded by PasteGuard as the Authorization header.
-      # Export it in the host shell (never put it in .env / git).
-      HINDSIGHT_API_LLM_API_KEY: ${HINDSIGHT_API_LLM_API_KEY:?export HINDSIGHT_API_LLM_API_KEY (OpenRouter key) before starting the stack}
+      # OpenRouter key from .env, sent to PasteGuard as the Authorization header.
+      HINDSIGHT_API_LLM_API_KEY: ${OPENROUTER_API_KEY:?set OPENROUTER_API_KEY in .env}
+      # Optional; empty = local embedding model.
+      HINDSIGHT_API_EMBEDDINGS_OPENAI_API_KEY: ${HINDSIGHT_API_EMBEDDINGS_OPENAI_API_KEY:-}
       HINDSIGHT_API_LLM_MODEL: qwen/qwen3.5-9b
       HINDSIGHT_API_LLM_BASE_URL: http://pasteguard:3000/openai/v1
   pasteguard:
@@ -35,6 +36,9 @@ services:
     environment:
       # Provider endpoints (these are the env names referenced in the Pasteguard config)
       OPENAI_PROVIDER_URL: ${OPENAI_PROVIDER_URL:-https://openrouter.ai/api/v1}
+      # Defense-in-depth fallback (used only when a client sends no Authorization header;
+      # sandbox traffic goes through sanitizer-proxy /openai which injects the key).
+      OPENAI_API_KEY: ${OPENROUTER_API_KEY:-}
       ANTHROPIC_PROVIDER_URL: ${ANTHROPIC_PROVIDER_URL:-https://api.anthropic.com}
       CODEX_PROVIDER_URL: ${CODEX_PROVIDER_URL:-https://chatgpt.com/backend-api/codex}
 
@@ -169,6 +173,8 @@ services:
       PASTEGUARD_URL: "http://pasteguard:3000"
       FIRECRAWL_URL: "http://firecrawl:3002"
       FIRECRAWL_API_KEY: ${FIRECRAWL_API_KEY:-}
+      # Injected into /openai/* LLM requests from the sandbox (the VM never holds it).
+      OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:?set OPENROUTER_API_KEY in .env}
       REQUEST_TIMEOUT_SECONDS: "30"
       LOG_LEVEL: "INFO"
     ports:

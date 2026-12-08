@@ -156,8 +156,21 @@ compose_cmd() {
 seed_env() {
   if [ ! -f .env ]; then
     cp .env.example .env
-    warn ".env created from .env.example (host-side Firecrawl/SearXNG options only)."
-    warn "LLM keys never go in .env: register them with './setup.sh secrets'."
+    warn ".env created from .env.example: set OPENROUTER_API_KEY in it."
+  fi
+  if grep -q '^OPENAI_PROVIDER_URL=' .env 2>/dev/null; then
+    warn ".env sets OPENAI_PROVIDER_URL (old corporate-gateway override?); remove it to use OpenRouter."
+  fi
+}
+
+# Load OPENROUTER_API_KEY from .env without sourcing it.
+load_env_key() {
+  [ -f .env ] || return 0
+  local v
+  v="$(grep -E '^OPENROUTER_API_KEY=' .env | tail -n1 | cut -d= -f2- | sed -e 's/^["'"'"']//' -e 's/["'"'"']$//')" || true
+  if [ -n "$v" ]; then
+    OPENROUTER_API_KEY="$v"
+    export OPENROUTER_API_KEY
   fi
 }
 
@@ -167,14 +180,14 @@ cmd_stack() {
   docker info >/dev/null 2>&1 || abort "Docker daemon is not reachable."
   compose_cmd
   seed_env
+  load_env_key
+  [ -n "${OPENROUTER_API_KEY:-}" ] || abort "OPENROUTER_API_KEY is empty. Set it in $SCRIPT_DIR/.env"
   info "Refreshing corporate CA certificates for Docker build..."
   if bash "$SCRIPT_DIR/refresh-corp-ca.sh"; then
     ok "Corporate CA bundle written to presidio/corp-ca.crt"
   else
     warn "refresh-corp-ca.sh failed — proceeding without updated CA bundle."
   fi
-  [ -n "${HINDSIGHT_API_LLM_API_KEY:-}" ] \
-    || abort "HINDSIGHT_API_LLM_API_KEY is not set. Export your OpenRouter key first: export HINDSIGHT_API_LLM_API_KEY=..."
   "${DC[@]}" up --build -d
   poll_url "http://localhost:5050/health" 60 "sanitizer-proxy" \
     || { "${DC[@]}" logs --tail 50 sanitizer-proxy || true; abort "sanitizer-proxy never became healthy."; }
@@ -196,12 +209,18 @@ cmd_secrets() {
     esac
   done
   require_cmd sbx "The 'sbx' CLI is not installed."
+  if [ -z "$ref" ] && [ -z "$command" ]; then
+    [ -f .env ] || abort "No .env found. Copy .env.example and set OPENROUTER_API_KEY."
+    load_env_key
+    [ -n "${OPENROUTER_API_KEY:-}" ] || abort "OPENROUTER_API_KEY is empty in .env"
+    command="$SCRIPT_DIR/scripts/print-env-key.sh OPENROUTER_API_KEY"
+  fi
   local args=(secret set openrouter)
   [ -z "$sandbox" ] || args+=(--sandbox "$sandbox")
   [ -z "$ref" ] || args+=(--ref "$ref")
   [ -z "$command" ] || args+=(--command "$command")
-  info "Registering the OpenRouter key with the sbx host credential proxy (never written to disk)."
-  info "Running: sbx ${args[*]}  (sbx prompts for the value unless --ref/--command is used)"
+  info "Registering the OpenRouter key (from .env) with the sbx host credential proxy (direct route)."
+  info "Running: sbx ${args[*]}"
   sbx "${args[@]}"
   ok "Done. Global secrets are applied at sandbox creation; recreate existing sandboxes to pick them up."
 }
@@ -287,9 +306,13 @@ cmd_create() {
     exit 1
   fi
 
-  if [ "$skip_secret" -eq 0 ] && [ "$dry" -eq 0 ]; then
+  if [ "$dry" -eq 0 ] && [ "$route" = privacy ]; then
+    load_env_key
+    [ -n "${OPENROUTER_API_KEY:-}" ] || warn "OPENROUTER_API_KEY missing in .env: the privacy stack (PasteGuard/Hindsight) cannot reach OpenRouter."
+  fi
+  if [ "$skip_secret" -eq 0 ] && [ "$dry" -eq 0 ] && [ "$route" = direct ]; then
     if ! have_secret openrouter; then
-      err "No 'openrouter' secret registered with sbx."
+      err "No 'openrouter' secret registered with sbx (needed for --direct)."
       err "Register it (not stored on disk):  ./setup.sh secrets"
       err "(per-sandbox: ./setup.sh secrets --sandbox <name> after creation, then --skip-secret-check)"
       exit 1
