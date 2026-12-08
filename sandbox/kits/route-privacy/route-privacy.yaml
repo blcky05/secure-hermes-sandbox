@@ -20,18 +20,18 @@ capabilities:
       runtime:
         allow:
           - host.docker.internal
-          - host.docker.internal:4000
-          - host.docker.internal:5050
-          - host.docker.internal:9077
-          - host.docker.internal:3100
+          - host.docker.internal:4000 # pasteguard as proxy to access openrouter
+          - host.docker.internal:5050 # santizer proxy used to access firecrawl
+          - host.docker.internal:9077 # hindsight direct access
+          # - host.docker.internal:3100
           - localhost:4000
           - localhost:5050
           - localhost:9077
-          - localhost:3100
+          # - localhost:3100
           - 127.0.0.1:4000
           - 127.0.0.1:5050
           - 127.0.0.1:9077
-          - 127.0.0.1:3100
+          # - 127.0.0.1:3100
 
   - type: com.docker.sandbox/credential@1
     optional: true   # v2 default: not required

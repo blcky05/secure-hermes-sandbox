@@ -14,7 +14,10 @@ capabilities:
       runtime:
         allow:
           - openrouter.ai:443
-          - host.docker.internal:9077
+          - host.docker.internal:4002 # firecrawl direct access
+          - host.docker.internal:9077 # hindsight direct access
+          - localhost:9077
+          - 127.0.0.1:9077
 
 # No credential capability: the built-in `shell` agent already declares the
 # `openrouter` service credential (injected for openrouter.ai); redeclaring it
