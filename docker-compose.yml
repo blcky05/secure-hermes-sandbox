@@ -15,6 +15,7 @@ services:
       - secure-search-net
     ports:
       - "9077:8888"   # Hindsight API (default API port 8888); used by sandboxes via host.docker.internal:9077
+      - "9999:9999"   # Hindsight control-plane web UI
     volumes:
       - hindsight-data:/home/hindsight/.pg0   # embedded Postgres data (banks/memories)
     depends_on:

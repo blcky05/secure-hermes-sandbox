@@ -25,6 +25,13 @@ model:
   <<: *proxy_endpoint
   default: z-ai/glm-5.2
   api_mode: chat_completions
+  # Non-streaming API calls: PasteGuard/sanitizer-proxy can end SSE without finish_reason.
+  streaming: false
+
+# Use the host Hindsight (api_url/bank in ~/.hermes/hindsight/config.json).
+memory:
+  memory_enabled: true
+  provider: hindsight
 
 approvals:
   mode: smart
