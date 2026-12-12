@@ -1,6 +1,6 @@
 # Secure Hermes Sandbox
 
-Run [NousResearch Hermes Agent](https://github.com/NousResearch/hermes-agent) inside a [Docker Sandbox](https://docs.docker.com/ai/sandboxes/) (`sbx`) microVM, with web access forced through a local sanitizer that strips PII with [Microsoft Presidio](https://microsoft.github.io/presidio/) before forwarding to [self-hosted Firecrawl](https://github.com/firecrawl/firecrawl/blob/main/SELF_HOST.md).
+Run [NousResearch Hermes Agent](https://github.com/NousResearch/hermes-agent) inside a [Docker Sandbox](https://docs.docker.com/ai/sandboxes/) (`sbx`) microVM, with web access forced through a local sanitizer that strips PII with [PasteGuard](https://pasteguard.com/) (GLiNER-based detector) before forwarding to [self-hosted Firecrawl](https://github.com/firecrawl/firecrawl/blob/main/SELF_HOST.md).
 
 ```
 Hermes (sbx microVM, placeholder key only)
@@ -12,7 +12,7 @@ Hermes (sbx microVM, placeholder key only)
   │
   └─ Web: FIRECRAWL_API_URL = http://host.docker.internal:5050
         ▼
-      sanitizer-proxy  (Presidio analyze + anonymize) ──▶ Firecrawl
+      sanitizer-proxy  (PasteGuard /api/mask) ──▶ Firecrawl
 ```
 
 LLM credentials stay on the host: the privacy route's key is held by the sanitizer-proxy and PasteGuard on the host (from `.env`) and the VM never sees it; the direct route uses the sbx `openrouter` secret.
@@ -31,7 +31,7 @@ LLM credentials stay on the host: the privacy route's key is held by the sanitiz
 
 ```sh
 cp .env.example .env      # then set OPENROUTER_API_KEY in .env (the one secret location)
-./setup.sh stack          # start PasteGuard/Presidio/Firecrawl/sanitizer/Hindsight
+./setup.sh stack          # start PasteGuard/Firecrawl/sanitizer/Hindsight
 ./setup.sh secrets        # only needed for --direct: loads the key from .env into sbx
 ./setup.sh                # = create --sync --privacy
 ```
@@ -88,7 +88,7 @@ Host Hindsight listens on `localhost:9077` (compose, data in volume `hindsight-d
 
 ## Web Search Sanitization
 
-Hermes talks to Firecrawl through `FIRECRAWL_API_URL=http://host.docker.internal:5050`. The proxy intercepts `/v1/*` and `/v2/*`, runs the user-controlled fields through Presidio, and forwards the scrubbed request:
+Hermes talks to Firecrawl through `FIRECRAWL_API_URL=http://host.docker.internal:5050`. The proxy intercepts `/v1/*` and `/v2/*`, runs the user-controlled fields through PasteGuard, and forwards the scrubbed request:
 
 | Route      | Fields scrubbed  |
 | ---------- | ---------------- |

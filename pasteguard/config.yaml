@@ -10,7 +10,7 @@ mode: mask
 server:
   port: 3000
   host: "0.0.0.0"
-  # request_timeout: 600  # Seconds (0 = no timeout, default: 600)
+  request_timeout: 1200  # Seconds (0 = no timeout, default: 600)
 
 # Providers - API endpoints
 # Can be cloud (OpenAI, Anthropic, Azure) or self-hosted (vLLM, LiteLLM proxy, etc.).
@@ -51,37 +51,42 @@ masking:
   marker_text: "[protected]"
 
   # Text patterns that are never masked (protects against false positives)
-  # whitelist:
+  # whitelist: # later versions called allowlist
   #   - "Company Name Inc."
 
-# PII Detection settings (Microsoft Presidio)
+  # allowlist: # earlier versions called whitelist
+  #   - pattern: "Company Name Inc."
+  #   - pattern: 'TEST-\d+'
+  #     regex: true
+
+  # Text or regex patterns that are always masked, even if the detector misses them
+  # denylist:
+  #   - pattern: "ProjectX"
+  #     type: PROJECT_NAME
+  #   - pattern: 'CUST-\d{6}'
+  #     type: CUSTOMER_ID
+  #     regex: true
+
+# PII Detection settings
 pii_detection:
-  presidio_url: ${PRESIDIO_ANALYZER_URL:-http://localhost:5002}
+  # GLiNER detector (PasteGuard >= 0.9; replaced Microsoft Presidio). Multilingual.
+  # URL of the detector service (see detector/). Defaults to localhost, which is
+  # correct both for the all-in-one image (detector in the same container) and
+  # for local dev (bun run dev against the docker-compose detector service).
+  detector_url: ${DETECTOR_URL:-http://localhost:5002}
 
-  # Supported languages for PII detection
-  # Auto-detects language from input text and uses appropriate model
-  #
-  # Docker: Uses PASTEGUARD_LANGUAGES env var (auto-configured per image)
-  # Local:  Uncomment the array below and comment out the env var line
-  #
-  # Available (24 languages): ca, zh, hr, da, nl, en, fi, fr, de, el,
-  #   it, ja, ko, lt, mk, nb, pl, pt, ro, ru, sl, es, sv, uk
-  # See docker/presidio/languages.yaml for full list with details
-  languages: ${PASTEGUARD_LANGUAGES:-en,de}
-  # languages:
-  #   - en
-  #   - de
-  #   - fr
-  #   - es
-  #   - it
+  # Timeout for each detector /analyze request in seconds.
+  # Increase this for very large messages; set to 0 to disable.
+  detector_timeout: ${DETECTOR_TIMEOUT:-30}
 
-  # Fallback language if detected language is not in the list above
-  fallback_language: en
+  # Add regions only if you need national-format numbers; + numbers work globally.
+  phone_regions: []
+  # phone_regions: [US, GB, DE, IT, IN]
 
   score_threshold: 0.7  # Minimum confidence score (0.0 - 1.0)
 
   # Entity types to detect
-  # See: https://microsoft.github.io/presidio/supported_entities/
+  # Supported: PERSON LOCATION EMAIL_ADDRESS PHONE_NUMBER CREDIT_CARD IBAN_CODE IP_ADDRESS VAT_CODE CN_RESIDENT_ID
   entities:
     - PERSON
     - EMAIL_ADDRESS
@@ -90,22 +95,17 @@ pii_detection:
     - IBAN_CODE
     - IP_ADDRESS
     - LOCATION
-    # - US_SSN
-    # - US_PASSPORT
-    # - CRYPTO
-    # - NRP  # National Registration Number
-    # - MEDICAL_LICENSE
-    # - URL
+    - VAT_CODE  # EU VAT number (any member state; requires country prefix)
 
   # Which message roles to scan for PII (optional)
   # By default, all roles are scanned. Set this to scan only user-controlled content:
   #   - user:      User messages (primary source of PII)
   #   - tool:      Tool/function call results (may contain user data)
   #   - function:  Legacy function results (OpenAI)
-  # scan_roles:
-  #   - user
-  #   - tool
-  #   - function
+  scan_roles:
+    - user
+    - tool
+    - function
 
 # Secrets Detection settings (Secrets Shield)
 # Detects private keys, API keys, tokens and other secret credentials in requests
@@ -165,15 +165,21 @@ secrets_detection:
   #   - user:      User messages (primary source of secrets)
   #   - tool:      Tool/function call results (may contain secrets)
   #   - function:  Legacy function results (OpenAI)
-  # scan_roles:
-  #   - user
-  #   - tool
-  #   - function
+  scan_roles:
+    - user
+    - tool
+    - function
 
 # Logging settings
 logging:
-  # SQLite database for request logs
+   # Storage backend for request logs: "sqlite" (default) or "postgres"
+  driver: sqlite
+
+  # SQLite database for request logs (used when driver is "sqlite")
   database: ./data/pasteguard.db
+  
+  # Postgres connection string (required when driver is "postgres")
+  # postgres_url: ${POSTGRES_URL:-postgres://pasteguard:pasteguard@localhost:5432/pasteguard}
 
   # Log retention in days (0 = keep forever)
   retention_days: 30

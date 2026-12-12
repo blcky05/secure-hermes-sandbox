@@ -1,7 +1,7 @@
 # syntax=docker/sandbox-kit:3
 # LLM + web via sanitizer-proxy (host :5050): /openai/* injects the host-held
 # OpenRouter key and forwards to PasteGuard (masking) -> OpenRouter; Firecrawl
-# routes are Presidio-scrubbed. Memory via Hindsight (host :9077).
+# routes are PasteGuard-scrubbed. Memory via Hindsight (host :9077).
 # No credential injection: sbx cannot rewrite headers on plain HTTP to the
 # host, so the VM never holds the real key (.env on the host only).
 # sbx maps host.docker.internal to localhost, so both need allow entries.

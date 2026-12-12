@@ -1,5 +1,7 @@
 .env
 node_modules/
+pasteguard/data/*.db
+pasteguard/data/*.db-*
 dist/
 __pycache__/
 *.pyc

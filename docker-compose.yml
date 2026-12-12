@@ -11,6 +11,7 @@ services:
   hindsight:
     image: ghcr.io/vectorize-io/hindsight:latest
     container_name: hindsight
+    restart: unless-stopped
     networks:
       - secure-search-net
     ports:
@@ -25,12 +26,17 @@ services:
       HINDSIGHT_API_LLM_PROVIDER: openai
       # OpenRouter key from .env, sent to PasteGuard as the Authorization header.
       HINDSIGHT_API_LLM_API_KEY: ${OPENROUTER_API_KEY:?set OPENROUTER_API_KEY in .env}
-      # Optional; empty = local embedding model.
-      HINDSIGHT_API_EMBEDDINGS_OPENAI_API_KEY: ${HINDSIGHT_API_EMBEDDINGS_OPENAI_API_KEY:-}
       HINDSIGHT_API_LLM_MODEL: qwen/qwen3.5-9b
       HINDSIGHT_API_LLM_BASE_URL: http://pasteguard:3000/openai/v1
+      HINDSIGHT_API_LLM_TIMEOUT: 240
+      # Optional; empty = local embedding model.
+      HINDSIGHT_API_EMBEDDINGS_OPENAI_API_KEY: ${HINDSIGHT_API_EMBEDDINGS_OPENAI_API_KEY:-}
+      HINDSIGHT_CP_DATAPLANE_API_URL: http://localhost:8888 # must match the API port inside the container
+      PORT: 9999 # dashboard
+      HINDSIGHT_API_WORKER_ID: hindsight-docker
+
   pasteguard:
-    image: ghcr.io/sgasser/pasteguard:eu
+    image: ghcr.io/sgasser/pasteguard:0.11.0  # GLiNER detector (Presidio was replaced after 0.4.2)
     container_name: secure-hermes-pasteguard
     networks:
       - secure-search-net
@@ -43,28 +49,25 @@ services:
       ANTHROPIC_PROVIDER_URL: ${ANTHROPIC_PROVIDER_URL:-https://api.anthropic.com}
       CODEX_PROVIDER_URL: ${CODEX_PROVIDER_URL:-https://chatgpt.com/backend-api/codex}
 
-      # Internal Presidio (bundled in PasteGuard container via supervisord on :5002).
-      # Hardcoded — do not use ${PRESIDIO_ANALYZER_URL} interpolation here, as stale
-      # .env overrides from previous external-Presidio setups would break this.
-      PRESIDIO_ANALYZER_URL: "http://localhost:5002"
-
-      # Languages must match the spaCy models baked into the PasteGuard eu image
-      PASTEGUARD_LANGUAGES: ${PASTEGUARD_LANGUAGES:-en,de}
+      # GLiNER detector bundled in the PasteGuard container (:5002, in-container).
+      # Hardcoded so stale .env values cannot override it.
+      DETECTOR_URL: "http://localhost:5002"
+      ORT_DISABLE_TELEMETRY: "1"  # avoids ONNX Runtime startup SIGSEGV
 
       # Optional dashboard password (left unset by default)
       DASHBOARD_PASSWORD: ${DASHBOARD_PASSWORD:-}
+    user: root  # so the ./pasteguard/data bind mount is writable
     volumes:
       - ./pasteguard/config.yaml:/pasteguard/config.yaml:ro
-      - ./pasteguard/data:/data  # for sqlite DB and logs (matches logging.database path)
+      - ./pasteguard/data:/pasteguard/data  # for sqlite DB and logs (matches logging.database path)
     ports:
       - "4000:3000"   # PasteGuard proxy (port 3100 has a Docker Desktop forwarding bug)
-      - "5001:5002"   # Presidio analyzer (internal, exposed for host access and sanitizer-proxy)
     healthcheck:
       test: ["CMD", "curl", "-fsS", "http://localhost:3000/health"]
       interval: 5s
       timeout: 3s
       retries: 30
-      start_period: 90s  # eu image loads 9 spaCy models; Presidio needs extra time
+      start_period: 60s  # GLiNER model load
     logging: *default-logging
 
   firecrawl-redis:
@@ -138,7 +141,7 @@ services:
       MAX_CONCURRENT_JOBS: "5"
       BROWSER_POOL_SIZE: "5"
       LOGGING_LEVEL: ${LOGGING_LEVEL:-info}
-      SEARXNG_ENDPOINT: ${SEARXNG_ENDPOINT:-}
+      SEARXNG_ENDPOINT: ${SEARXNG_ENDPOINT:-https://searxng.website/}
       SEARXNG_ENGINES: ${SEARXNG_ENGINES:-}
       SEARXNG_CATEGORIES: ${SEARXNG_CATEGORIES:-}
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
@@ -193,6 +196,16 @@ services:
       retries: 20
       start_period: 10s
     logging: *default-logging
+
+  # openai-debugger:
+  #   build:
+  #     context: ./openai-debugger
+  #     dockerfile: Dockerfile
+  #   container_name: openai-debugger
+  #   ports:
+  #     - "8765:8080"
+  #   networks: [secure-search-net]
+  #   logging: *default-logging
 
 volumes:
   hindsight-data:
