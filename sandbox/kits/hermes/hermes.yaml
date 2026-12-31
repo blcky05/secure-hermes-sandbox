@@ -32,6 +32,12 @@ capabilities:
       container: ${{ kit.args.HERMES_API_PORT }}
       transport: tcp
       name: hermes-api
+  - type: com.docker.sandbox/ssh-agent@1
+    config:
+      phase: runtime
+      unrestricted: false
+      sign:
+        - git
 
   # v2 had one flat allow list. Hosts are listed in BOTH phases: the install
   # hooks below reach the GitHub/astral/PyPI/Debian hosts, and Hermes
